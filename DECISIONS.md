@@ -1,0 +1,18 @@
+# Decisions
+
+Choices and findings that differ from PLAN.md.
+
+## Phase 0 (bb 0.52.1, plugin SDK 0.6.343)
+
+- Use stable bb 0.52.1. The plan was written from a newer, unreleased commit.
+- Codex is out of version 1. Providers are Claude, Pi and agy.
+- Existing threads kept their original instructions, even after a bb restart. A channel purpose change needs a new thread with a handoff, like a provider change.
+- Pi only supports `full` permission mode, so "ask for approval" cannot be the default for it.
+- agy asks for approval on plugin tool calls in `accept-edits`.
+- `threads.update` cannot change permission mode. It is set at spawn or per message.
+
+## Phase 1
+
+- The plugin lives at the repo root, so it can be installed straight from Git later.
+- The scaffold's to-do example and vendored UI components were removed. Add components back with shadcn when a screen needs them.
+- Remote access for the iPhone test is bb connect.

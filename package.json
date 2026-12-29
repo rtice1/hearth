@@ -1,0 +1,40 @@
+{
+  "name": "bb-plugin-channels",
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "bb": ">=0.52",
+    "bbPluginSdk": ">=0.6.343"
+  },
+  "bb": {
+    "name": "Channels",
+    "description": "One coordinator chat, topic channels, and automatic tasks.",
+    "branding": {
+      "icon": "MessageSquare"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": []
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.343",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "^13.0.3",
+    "jsdom": "^31.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.7.0",
+    "vitest": "^5.1.2"
+  },
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "build": "bb plugin build"
+  }
+}
