@@ -50,6 +50,8 @@ export const taskViewSchema = z.object({
   key: z.string().nullable(),
   title: z.string(),
   channelId: z.string(),
+  /** The task this one helps. Its result goes there, not to the user. */
+  parentId: z.string().nullable(),
   state: z.enum(["needs-input", "review", "working", "stopped", "failed", "done", "canceled"]),
   summary: z.string().nullable(),
   error: z.string().nullable(),
@@ -81,6 +83,13 @@ export const taskDetailsSchema = z.object({
   files: z.array(z.object({ path: z.string(), changed: z.boolean() })),
 });
 export type TaskDetails = z.infer<typeof taskDetailsSchema>;
+
+export const connectorSchema = z.object({ id: z.string(), name: z.string(), url: z.string(), needsSignIn: z.boolean(), on: z.boolean() });
+export type ConnectorView = z.infer<typeof connectorSchema>;
+
+/** A chat from Claude Code on this Mac. */
+export const sessionSchema = z.object({ id: z.string(), title: z.string(), folder: z.string().nullable(), at: z.number() });
+export type SessionView = z.infer<typeof sessionSchema>;
 
 export const findingSchema = z.object({
   id: z.string(),
@@ -168,6 +177,7 @@ export const proactiveSchema = z.object({
 });
 export type Proactive = z.infer<typeof proactiveSchema>;
 
+export const memoryText = z.string().trim().min(1).max(500);
 const option = z.object({ id: z.string(), name: z.string() });
 const idInput = z.object({ id: z.string() });
 const summaryChoice = z.object({ providerId: z.string(), model: z.string() }).nullable();
@@ -203,6 +213,18 @@ export const rpcContract = defineRpcContract({
   // The channel's agent starts it, so it writes the title and what "done" means.
   add_task: { input: z.object({ channelId: z.string(), text: z.string().trim().min(1).max(20000) }), output: z.null() },
   task_action: { input: idInput.extend({ action: z.enum(["done", "cancel", "retry"]) }), output: z.null() },
+  /** What a channel's agents remember. Everything's notes reach every channel. */
+  memories: { input: idInput, output: z.object({ memories: z.array(z.object({ id: z.string(), text: z.string() })) }) },
+  add_memory: { input: idInput.extend({ text: memoryText }), output: z.null() },
+  remove_memory: { input: idInput.extend({ memoryId: z.string() }), output: z.null() },
+  connectors: { input: idInput, output: z.object({ connectors: z.array(connectorSchema), problem: z.string().nullable() }) },
+  set_connector: { input: idInput.extend({ connector: z.string(), on: z.boolean() }), output: z.null() },
+  add_connector: { input: idInput.extend({ name: z.string().trim().min(1).max(80), url: z.url({ protocol: /^https?$/ }).max(2000) }), output: z.string() },
+  /** Gives the page to sign in on. */
+  sign_in_connector: { input: idInput, output: z.object({ url: z.string().nullable() }) },
+  sessions: { input: z.null(), output: z.object({ sessions: z.array(sessionSchema) }) },
+  /** Continues a Claude Code chat in a new channel. The original is not touched. */
+  import_session: { input: idInput, output: z.object({ id: z.string() }) },
   code: { input: idInput, output: codeSchema },
   /** Asks the task's agent to push and open one. */
   open_pull: { input: idInput, output: z.null() },

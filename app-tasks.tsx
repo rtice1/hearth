@@ -48,7 +48,8 @@ export function useTasks(subPath: string) {
   // Tasks edited in bb's own tracker send no signal, so opening a page also refetches.
   useEffect(() => void refetch(), [refetch, connection, subPath]);
   useRealtime("changed", refetch);
-  const waiting = tasks?.filter((t) => WAITING.includes(t.state)) ?? [];
+  // A helper's result goes to its task. Only a question from it is for the user.
+  const waiting = tasks?.filter((t) => (t.parentId ? t.state === "needs-input" : WAITING.includes(t.state))) ?? [];
   return { tasks, error, refetch, waiting };
 }
 
@@ -89,6 +90,24 @@ const EMPTY = {
   Resolved: ["Nothing finished yet", "Finished tasks appear here."],
 };
 
+/** The parts a task was split into, in the order they were started. */
+function Helpers({ tasks, selectedId, open, className }: { tasks: TaskView[]; selectedId?: string; open: (subPath: string) => void; className?: string }) {
+  if (!tasks.length) return null;
+  return (
+    <ul aria-label="Helpers" className={className}>
+      {tasks.map((task) => (
+        <li key={task.id} className={APPEAR}>
+          <Row active={task.id === selectedId} onClick={() => open(`task/${task.id}`)}>
+            <StateIcon state={task.state} />
+            <span className="min-w-0 flex-1 truncate">{task.title}</span>
+            <span className={cn("shrink-0 text-xs text-muted-foreground", TONE[task.state])}>{STATES[task.state]}</span>
+          </Row>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** One channel's tasks, or everyone's when `channel` is Everything. */
 export function TaskList({ tasks, error, channels, channel, selectedId, adding, header, open }: {
   tasks: TaskView[] | null;
@@ -107,7 +126,9 @@ export function TaskList({ tasks, error, channels, channel, selectedId, adding, 
   const all = channel.kind === "everything";
   const nameOf = (id: string) => channels.find((c) => c.id === id)?.name;
   const midnight = new Date().setHours(0, 0, 0, 0);
+  const helpersOf = (id: string) => (tasks ?? []).filter((t) => t.parentId === id).reverse();
   const shown = (tasks ?? [])
+    .filter((t) => !t.parentId)
     .filter((t) => (all || t.channelId === channel.id) && isClosed(t) === (tab === "Resolved"))
     // Older work that needs nothing and is not running can wait under All.
     .filter((t) => tab !== "Today" || t.state === "working" || WAITING.includes(t.state) || t.updatedAt >= midnight)
@@ -156,6 +177,7 @@ export function TaskList({ tasks, error, channels, channel, selectedId, adding, 
                         </span>
                       </span>
                     </Row>
+                    <Helpers tasks={helpersOf(task.id)} selectedId={selectedId} open={open} className="ml-4 border-l border-border-seam pl-2" />
                   </li>
                 );
               })}
@@ -284,7 +306,7 @@ function Details({ task }: { task: TaskView }) {
 }
 
 /** `beside` means its changes are already shown next to the chat on a wide screen. */
-export function TaskPage({ task, onBack, extra, beside, refetch }: { task: TaskView; onBack: () => void; extra: ReactNode; beside: boolean; refetch: () => void }) {
+export function TaskPage({ task, helpers, open, onBack, extra, beside, refetch }: { task: TaskView; helpers: TaskView[]; open: (subPath: string) => void; onBack: () => void; extra: ReactNode; beside: boolean; refetch: () => void }) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const [part, setPart] = useState<"Chat" | "Changes">("Chat");
@@ -356,6 +378,17 @@ export function TaskPage({ task, onBack, extra, beside, refetch }: { task: TaskV
         <div className={cn("shrink-0 px-3 pb-2", beside && "@4xl:hidden")}>
           <Tabs label="Chat and changes" tabs={["Chat", "Changes"]} value={part} onChange={setPart} />
         </div>
+      )}
+      {part === "Chat" && helpers.length > 0 && (
+        <details open={helpers.some((h) => !isClosed(h))} className="group/helpers mx-3 mb-2 shrink-0 rounded-xl border border-border bg-card text-sm @3xl:mx-4">
+          <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-3 py-2 text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
+            <span className="min-w-0 flex-1 truncate">
+              {helpers.filter((h) => h.state === "done").length} of {helpers.length} helpers done
+            </span>
+            <Icon name="ChevronDown" className="size-4 shrink-0 group-open/helpers:rotate-180 motion-safe:transition-transform" />
+          </summary>
+          <Helpers tasks={helpers} open={open} className="max-h-48 overflow-y-auto px-1 pb-1" />
+        </details>
       )}
       {part === "Chat" && <Details task={task} />}
       {part === "Changes" && task.code ? (

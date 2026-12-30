@@ -13,13 +13,14 @@ const channel = {
 const everything = { ...channel, id: "everything", kind: "everything", name: "Everything", purpose: "", status: "idle", summary: null };
 const task = {
   id: "k1", key: "TRAVEL-1", title: "Compare trains", channelId: "c1", state: "review",
-  summary: "Done", error: null, threadId: "thr_9", code: false, updatedAt: 1,
+  summary: "Done", error: null, threadId: "thr_9", parentId: null as string | null, code: false, updatedAt: 1,
 };
 const packing = { ...channel, id: "c2", name: "Packing", status: "unread", group: "Trips" };
 const plan = { id: "s1", channelId: "c1", title: "Check fares", instructions: "Look", cron: "30 8 * * 1-5", on: true, nextRunAt: Date.now() + 1000, last: null, itemId: null };
 const item = { id: "f1", taskId: "k1", channelId: "c1", hostId: "h1", path: "/work/my plan.md", title: "Rail plan", type: "document", excerpt: "By train", pinned: false, updatedAt: 1 };
 const finding = (title: string, priority: string) => ({ id: title, title, priority, detail: "Why", file: "a.ts", line: 1, sent: false });
 let coding = false;
+let helping = false;
 const actions: unknown[] = [];
 const render = (subPath: string, save?: (input: any) => unknown, component = app.navPanels[0]!.component) =>
   renderSlot({ ...app.navPanels[0]!, component }, { subPath }, {
@@ -41,7 +42,13 @@ const render = (subPath: string, save?: (input: any) => unknown, component = app
       set_schedule: (input: unknown) => (actions.push(input), null),
       save_schedule: (input: unknown) => (actions.push(input), null),
       task_details: () => ({ now: null, decisions: ["Skipped buses"], files: [{ path: "a.md", changed: true }] }),
-      tasks: () => ({ tasks: [task, { ...task, id: "k2", title: "Book hotel", state: "working" }, { ...task, id: "k3", title: "Quit early", state: "stopped" }, ...(coding ? [{ ...task, id: "k4", title: "Fix add", code: true }] : [])] }),
+      tasks: () => ({ tasks: [task, { ...task, id: "k2", title: "Book hotel", state: "working" }, { ...task, id: "k3", title: "Quit early", state: "stopped" }, ...(helping ? [{ ...task, id: "h1", title: "Hero", parentId: "k2", state: "done" }, { ...task, id: "h2", title: "Footer", parentId: "k2", state: "needs-input" }] : []), ...(coding ? [{ ...task, id: "k4", title: "Fix add", code: true }] : [])] }),
+      memories: () => ({ memories: [{ id: "m1", text: "Prefers trains" }] }),
+      remove_memory: (input: unknown) => (actions.push(input), null),
+      connectors: () => ({ connectors: [{ id: "c_notes", name: "Notes", url: "https://notes.test/mcp", needsSignIn: false, on: true }], problem: null }),
+      set_connector: (input: unknown) => (actions.push(input), null),
+      sessions: () => ({ sessions: [{ id: "s9", title: "Fix the login page", folder: "/work/app", at: 1 }] }),
+      import_session: (input: unknown) => (actions.push(input), { id: "c2" }),
       code: () => ({
         branch: "bb/fix", base: "main", problem: null, pullNote: null, autofix: { on: false, tries: 0, max: 3, note: null },
         files: [{ path: "a.ts", previousPath: null, kind: "modified", additions: 2, deletions: 1, patch: null }],
@@ -296,4 +303,48 @@ test("a coding task shows its pull request, and only ticked findings are fixed",
   page.lifecycle.unmount();
   localStorage.removeItem("channels:tasks-open");
   coding = false;
+});
+
+test("helpers sit under their task, and only a question from one is for the user", async () => {
+  helping = true;
+  try {
+    const list = render("tasks/c1");
+    const helpers = await list.findByRole("list", { name: "Helpers" });
+    expect(helpers.closest("li")?.textContent).toContain("Book hotel");
+    expect(helpers.textContent).toMatch(/Footer.*Hero|Hero.*Footer/);
+    list.lifecycle.unmount();
+    const side = renderSidebar("");
+    await side.findByRole("button", { name: /Travel.*3 tasks waiting/ });
+    side.lifecycle.unmount();
+    const page = render("task/k2");
+    await page.findByText("1 of 2 helpers done");
+    page.lifecycle.unmount();
+    const helper = render("task/h1");
+    fireEvent.click(await helper.findByRole("button", { name: "Back" }));
+    expect(JSON.stringify(helper.inspection.navigateCalls)).toContain("task/k2");
+    helper.lifecycle.unmount();
+  } finally {
+    helping = false;
+  }
+});
+
+test("a channel's settings hold its notes and connectors", async () => {
+  actions.length = 0;
+  const page = render("c1/settings");
+  fireEvent.click(await page.findByRole("button", { name: "Forget: Prefers trains" }));
+  fireEvent.click(await page.findByRole("switch", { name: "Use Notes" }));
+  await waitFor(() => expect(actions).toEqual([{ id: "c1", memoryId: "m1" }, { id: "c1", connector: "c_notes", on: false }]));
+  page.lifecycle.unmount();
+});
+
+test("a Claude Code chat is sent to an agent only after a second tap that names it", async () => {
+  actions.length = 0;
+  const page = render("import");
+  fireEvent.click(await page.findByRole("button", { name: /Fix the login page/ }));
+  await page.findByText(/goes to Claude, the agent Everything uses/);
+  expect(actions).toEqual([]);
+  fireEvent.click(page.getByRole("button", { name: "Continue in a new channel" }));
+  await waitFor(() => expect(JSON.stringify(page.inspection.navigateCalls)).toContain("c2"));
+  expect(actions).toEqual([{ id: "s9" }]);
+  page.lifecycle.unmount();
 });

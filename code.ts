@@ -85,7 +85,7 @@ export function problemsIn(pull: PullDetails, seen: string[]) {
 const plainly = (problem = "GitHub did not answer.") =>
   /no git remotes|none of the git remotes/i.test(problem) ? "This project is not on GitHub, so there is nothing to open a pull request on." : `GitHub is not available: ${problem}`;
 
-export function createCode(bb: BbPluginApi, store: Store, tasks: ReturnType<typeof createTasks>, liveThreads: LiveThreads, settings: () => Promise<Proactive>) {
+export function createCode(bb: BbPluginApi, store: Store, tasks: ReturnType<typeof createTasks>, liveThreads: LiveThreads, settings: () => Promise<Proactive>, onStart: (channelId: string, threadId: string) => Promise<void>) {
   const changed = () => bb.realtime.publish("changed", null);
   const call = <T>(pluginId: string, method: string, input: Record<string, unknown>, outputSchema: z.ZodType<T>) =>
     bb.sdk.plugins.callRpc({ pluginId, method, input: input as never, outputSchema });
@@ -213,6 +213,7 @@ Changed files: ${found.files.map((f) => f.path).join(", ")}
 When you are done, call report_findings once, with an empty list if you found nothing.`,
       });
       store.reviews.started(reviewId, thread.id);
+      await onStart(channel.id, thread.id);
     } catch (error) {
       store.reviews.remove(reviewId);
       throw error;

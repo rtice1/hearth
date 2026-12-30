@@ -151,7 +151,7 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
   if (!channels) return error ? <Problem>{error}</Problem> : <ListLoadingPlaceholder label="Loading channels" />;
 
   const known = channels.some((c) => c.id === id);
-  const selectedId = known || [NEW, "tasks", "task", "library", "item", "search"].includes(id) ? id : "everything";
+  const selectedId = known || [NEW, "import", "tasks", "task", "library", "item", "search"].includes(id) ? id : "everything";
   const count = (tasks: typeof waiting) => (
     <Count value={tasks.length} label={(n) => `${n} ${n === 1 ? "task" : "tasks"} waiting for you`} />
   );

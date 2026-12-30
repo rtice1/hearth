@@ -112,3 +112,14 @@ Choices and findings that differ from PLAN.md.
 - Auto-fix is off for every task at first. It looks every 2 minutes, answers each failure or comment once, and stops after 3 tries or a merge. It waits during quiet hours and "Pause all". Only comments from owners, members and collaborators of the repository count, because a stranger's comment could steer an agent that pushes code.
 - A review is done by a second agent in the same folder. It is told to change nothing. Its findings go to the first agent only when the user picks them.
 - Pull requests use bb's pull request plugin and the `gh` tool, so they work with GitHub only.
+
+## Phase 10
+
+- A task can start up to 6 helpers, and helpers cannot start their own. They work at the same time in the task's own folder, so each is told which files are its own and only the task commits. bb tells the task when they finish.
+- A helper's result goes to its task, so it closes itself and never waits for review. Only a question from a helper counts as waiting for the user. Canceling a task cancels its helpers.
+- Notes are kept by Channels, because bb's memory plugin has no per-channel scope. Everything's notes reach every channel. At most 50 notes per channel, 500 characters each.
+- Connectors use bb's MCP gateway, which is an experiment and off by default. While it is off, settings say how to turn it on. The connections are shared in bb; a channel only keeps on or off and applies it to its chat, open tasks, helpers and reviews. One added from a channel is off everywhere else. Removing one, and servers that need client details, are done in bb.
+- The live browser preview is bb's own card in the chat, so Channels adds nothing. It needs bb's Browser Automation plugin. In tests bb's headless browser sometimes stopped during a run, also without Channels; the card then stays on "Connecting".
+- Importing a Claude Code chat gives a new channel the last 40,000 characters of what was said, without tool calls and their output. It is not the same session, and the original file is only read. Chats that bb or other programs ran are left out. The files are `~/.claude/projects/*/*.jsonl`, a format Anthropic does not promise to keep.
+- `@get-bb/plugin-sdk` moved to `dependencies`, because `code.ts` uses it at run time.
+- `BRIEFING` is 6.

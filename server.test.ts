@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   createFakePluginHost,
   makePluginAgentConfigurationContext,
@@ -100,6 +103,7 @@ async function setup() {
       },
       environments: { get: async () => ({ id: "env_1", hostId: "host_1", path: "/work", branchName: "bb/fix", mergeBaseBranch: "main" }) },
       projects: {
+        list: async () => [{ id: "proj_app", sources: [{ hostId: "host_1", path: "/work/app" }] }],
         get: async () => ({ sources: [{ hostId: "host_1", isDefault: true }] }),
         branches: async ({ projectId }: any) => {
           if (projectId !== "proj_git") throw new Error("Not a repository");
@@ -955,4 +959,115 @@ test("auto-fix waits for running checks, pauses with everything else and stops a
   await t.watch();
   expect(t.told()).toHaveLength(before);
   expect((await t.code()).autofix).toMatchObject({ on: false, note: "The pull request is merged." });
+});
+
+/** A channel with one running task, as the tools of its agents see it. */
+async function withLead() {
+  const t = await setup();
+  const id = await t.create();
+  await t.tool("create_task", { title: "Landing page", instructions: "Build it", done_when: "It opens" }, "thr_1");
+  const lead = await vi.waitFor(async () => {
+    const found = (await t.tasks()).find((task: any) => task.title === "Landing page" && task.threadId);
+    expect(found).toBeTruthy();
+    return found;
+  });
+  return { ...t, id, lead };
+}
+const part = (title: string) => ({ title, instructions: `Make ${title}`, done_when: "It is there" });
+
+test("a task splits into helpers in its own folder, whose results go to it and not to the user", async () => {
+  const t = await withLead();
+  await t.tool("create_subtask", part("Hero"), t.lead.threadId);
+  await t.tool("create_subtask", part("Footer"), t.lead.threadId);
+  const helpers = async () => (await t.tasks()).filter((task: any) => task.parentId === t.lead.id);
+  await vi.waitFor(async () => expect((await helpers()).filter((h: any) => h.threadId)).toHaveLength(2));
+  expect(t.spawn.mock.calls.at(-1)![0]).toMatchObject({ parentThreadId: t.lead.threadId, environment: { type: "reuse", environmentId: "env_1" } });
+
+  // The task is quiet while it waits, and that is not the same as stopped.
+  const [first] = await helpers();
+  t.statuses.set(first.threadId, "active");
+  expect((await t.tasks()).find((task: any) => task.id === t.lead.id).state).toBe("working");
+  await t.tool("finish_task", { summary: "Made it" }, first.threadId);
+  t.statuses.set(first.threadId, "idle");
+  expect((await helpers()).find((h: any) => h.id === first.id).state).toBe("done");
+  expect((await t.tasks()).find((task: any) => task.id === t.lead.id).state).toBe("working");
+
+  await expect(t.tool("create_subtask", part("Deeper"), first.threadId)).rejects.toThrow("cannot start helpers");
+  for (const each of ["A", "B", "C", "D"]) await t.tool("create_subtask", part(each), t.lead.threadId);
+  await expect(t.tool("create_subtask", part("One too many"), t.lead.threadId)).rejects.toThrow("at most 6");
+
+  await t.call("task_action", { id: t.lead.id, action: "cancel" });
+  // A closed task's helpers show on its own page only.
+  expect(await helpers()).toEqual([]);
+  const { tasks } = await t.call("tasks", { also: t.lead.id });
+  expect(new Set(tasks.filter((h: any) => h.parentId === t.lead.id).map((h: any) => h.state))).toEqual(new Set(["done", "canceled"]));
+});
+
+test("notes reach the agents of their channel, and Everything's reach all", async () => {
+  const t = await setup();
+  const [a, b] = [await t.create({ name: "A" }), await t.create({ name: "B" })];
+  await t.tool("remember", { note: "Prefers trains" }, "thr_1");
+  await t.call("add_memory", { id: "everything", text: "Writes in British English" });
+  expect(await t.instructions({ role: "channel", channelId: a })).toContain("Prefers trains");
+  expect(await t.instructions({ role: "channel", channelId: b })).not.toContain("Prefers trains");
+  expect(await t.instructions({ role: "channel", channelId: b })).toContain("British English");
+  const [note] = (await t.call("memories", { id: a })).memories;
+  // Only from the channel it belongs to.
+  await t.call("remove_memory", { id: b, memoryId: note.id });
+  expect((await t.call("memories", { id: a })).memories).toHaveLength(1);
+  await t.tool("forget", { note: "trains" }, "thr_1");
+  expect((await t.call("memories", { id: a })).memories).toEqual([]);
+});
+
+test("a connector switch reaches the open chats of its channel and every later one", async () => {
+  const t = await withLead();
+  const usual = t.callRpc.getMockImplementation()!;
+  const set: any[] = [];
+  t.callRpc.mockImplementation(async (args: any) => {
+    if (args.method === "connections.list") return { connections: [{ id: "c_notes", name: "Notes", url: "https://notes.test/mcp", enabled: true, needsSignIn: false }] };
+    if (args.method === "access.setThread") return set.push(args.input), {};
+    return usual(args);
+  });
+  expect((await t.call("connectors", { id: t.id })).connectors).toMatchObject([{ name: "Notes", on: true }]);
+  await t.call("set_connector", { id: t.id, connector: "c_notes", on: false });
+  expect((await t.call("connectors", { id: t.id })).connectors).toMatchObject([{ on: false }]);
+  expect(set.map((s) => [s.threadId, s.override])).toEqual([["thr_1", "off"], [t.lead.threadId, "off"]]);
+  await t.tool("create_subtask", part("Hero"), t.lead.threadId);
+  await vi.waitFor(() => expect(set).toHaveLength(3));
+  expect(set[2]).toMatchObject({ connection: "c_notes", override: "off" });
+
+  t.callRpc.mockRejectedValueOnce(new Error("unknown_method"));
+  expect(await t.call("connectors", { id: t.id })).toMatchObject({ connectors: [], problem: expect.stringContaining("Experiments") });
+});
+
+test("a Claude Code chat continues in a new channel without its tool output", async () => {
+  const root = mkdtempSync(join(tmpdir(), "channels-"));
+  vi.stubEnv("CLAUDE_CONFIG_DIR", root);
+  try {
+    mkdirSync(join(root, "projects", "-work-app"), { recursive: true });
+    const write = (id: string, lines: any[]) =>
+      writeFileSync(join(root, "projects", "-work-app", `${id}.jsonl`), `${lines.map((l) => JSON.stringify({ cwd: "/work/app", entrypoint: "cli", ...l })).join("\n")}\n{"cut`);
+    const mine = "11111111-1111-4111-8111-111111111111";
+    write(mine, [
+      { type: "user", isMeta: true, message: { content: "CAVEAT" } },
+      { type: "user", message: { content: "<command-name>/clear</command-name>" } },
+      { type: "user", message: { content: "Fix the login page" } },
+      { type: "assistant", message: { content: [{ type: "text", text: "Looking now" }, { type: "tool_use", input: "TOOLCALL" }] } },
+      { type: "user", message: { content: [{ type: "tool_result", content: "SECRET" }] } },
+      { type: "assistant", isSidechain: true, message: { content: [{ type: "text", text: "SIDE" }] } },
+    ]);
+    write("22222222-2222-4222-8222-222222222222", [{ type: "user", entrypoint: "sdk-ts", message: { content: "Run by bb" } }]);
+    const t = await setup();
+    await t.startEverything();
+    expect((await t.call("sessions", null)).sessions).toMatchObject([{ id: mine, title: "Fix the login page", folder: "/work/app" }]);
+    const { id } = await t.call("import_session", { id: mine });
+    expect(await t.find(id)).toMatchObject({ name: "Fix the login page", projectId: "proj_app" });
+    const first = JSON.stringify(t.spawn.mock.calls.at(-1)![0].input);
+    expect(first).toContain("Looking now");
+    for (const hidden of ["CAVEAT", "TOOLCALL", "SECRET", "SIDE"]) expect(first).not.toContain(hidden);
+    await expect(t.call("import_session", { id: "../../etc/passwd" })).rejects.toThrow("no longer");
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true });
+  }
 });

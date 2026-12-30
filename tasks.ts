@@ -22,10 +22,15 @@ const mutation = z.object({
 export type LiveThread = { id: string; status: string; hasPendingInteraction: boolean };
 export type LiveThreads = (threadIds: string[]) => Promise<Map<string, LiveThread>>;
 
+/** Enough to split a big job, few enough to follow and to pay for. */
+const MAX_HELPERS = 6;
+
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export const TASK_INSTRUCTIONS = `You are working on one task in the user's Channels workspace. Do all of the work here. Ask the user if you are blocked. When the work meets "Done when", call finish_task with a short summary, the paths of files you made for the user and the choices you made that the user may want to know about, then repeat that summary as your final message. Only the user marks a task done. Do not send, publish, merge, buy or delete anything without the user's approval.`;
 
+export const LEAD_INSTRUCTIONS = `If the work has parts that can be done at the same time, split it: call create_subtask once per part, two to five in all, then end your turn. Helpers work in this same folder, so give each its own files and tell it exactly what the others expect from it. Their results arrive here. When all are in, join the parts, check the whole and call finish_task. Do small work yourself.`;
+export const HELPER_INSTRUCTIONS = `You help another task with one part of its work, in the same folder as other helpers. Change only the files you were given. Do not commit; the task you help does that. When your part is done, call finish_task. Its result goes to that task, not to the user.`;
 export const CODE_INSTRUCTIONS = `You are in your own copy of the project, a git worktree on its own branch. Commit your work on that branch before you call finish_task. Do not push, or open or merge a pull request, until the user asks for it. The user reads your changes beside this chat.`;
 
 export function environmentFor({ projectId, machineId }: Pick<Settings, "projectId" | "machineId">) {
@@ -58,7 +63,7 @@ export function taskState(
   return thread?.status === "error" ? "failed" : "stopped";
 }
 
-export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThreads) {
+export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThreads, onStart: (channelId: string, threadId: string) => Promise<void>) {
   const changed = () => bb.realtime.publish("changed", null);
 
   async function tracker<T>(method: string, input: Record<string, unknown>, output: z.ZodType<T>): Promise<T> {
@@ -156,7 +161,9 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
       }
 
       if (!link.threadId) {
-        const gitOn = await gitHost(channel);
+        // A helper works in its task's folder, which may be that task's worktree.
+        const shared = link.parentId ? (await bb.sdk.threads.get({ threadId: link.originThreadId })).environmentId : null;
+        const gitOn = link.parentId ? null : await gitHost(channel);
         store.links.set(id, { worktree: gitOn ? 1 : 0 });
         const threadId =
           (retrying ? await unsavedThread(link) : undefined) ??
@@ -167,7 +174,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
               model,
               reasoningLevel,
               permissionMode,
-              environment: gitOn ? worktreeOn(gitOn) : environmentFor(channel),
+              environment: shared ? { type: "reuse", environmentId: shared } : gitOn ? worktreeOn(gitOn) : environmentFor(channel),
               parentThreadId: link.originThreadId,
               title: `${link.taskKey}: ${link.title}`,
               pluginMetadata: { role: "task", channelId: channel.id, taskLinkId: id },
@@ -175,6 +182,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
             })
           ).id;
         store.links.set(id, { threadId });
+        await onStart(channel.id, threadId);
       }
       link = store.links.get(id)!;
 
@@ -193,7 +201,16 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     }
   }
 
-  function create(channel: Channel, originThreadId: string, input: { title: string; instructions: string; doneWhen: string }) {
+  /** Starts a helper for a task, in the same folder, so its files are there when the task joins the results. */
+  async function help(threadId: string, input: { title: string; instructions: string; doneWhen: string }) {
+    const lead = store.links.byThread(threadId);
+    if (!lead) throw new Error("Only a task can start helpers.");
+    if (lead.parentId) throw new Error("A helper cannot start helpers of its own. Do this part yourself.");
+    if (store.links.helpersOf(lead.id).length >= MAX_HELPERS) throw new Error(`A task can have at most ${MAX_HELPERS} helpers. Do the rest yourself.`);
+    return create(store.get(lead.channelId)!, threadId, input, lead.id);
+  }
+
+  function create(channel: Channel, originThreadId: string, input: { title: string; instructions: string; doneWhen: string }, parentId: string | null = null) {
     return inOrder(async () => {
       const key = createHash("sha256")
         .update(JSON.stringify([originThreadId, channel.id, input.title.toLowerCase(), input.instructions]))
@@ -201,7 +218,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
       const existing = store.links.byKey(key);
       if (existing?.ready) return { link: existing, created: false };
       const id = existing?.id ?? randomUUID();
-      if (!existing) store.links.create({ id, requestKey: key, channelId: channel.id, originThreadId, ...input });
+      if (!existing) store.links.create({ id, requestKey: key, channelId: channel.id, originThreadId, parentId, ...input });
       return { link: await resume(id, existing !== undefined), created: true };
     });
   }
@@ -213,7 +230,9 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     if (!task) throw new Error("This task was deleted from the tracker.");
     if (task.status === "done" || task.status === "canceled")
       throw new Error(`The user already marked ${task.key} ${task.status}. Leave it that way.`);
-    await mutate("updateTask", { taskId: task.id, status: "in_review", authorName: store.get(link.channelId)!.name });
+    // A helper's result goes to its task, so there is nothing for the user to review.
+    await mutate("updateTask", { taskId: task.id, status: link.parentId ? "done" : "in_review", authorName: store.get(link.channelId)!.name });
+    if (link.parentId) store.links.close(link.id, true);
     // Freeing the key lets the same request be made again later.
     store.links.set(link.id, { summary, decisions: JSON.stringify(decisions), files: JSON.stringify(files), requestKey: `finished:${link.id}` });
     await tracker("createComment", { taskId: task.id, body: summary, notify: false }, z.unknown()).catch((error) =>
@@ -229,8 +248,17 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
       liveThreads(links.flatMap((l) => l.threadId ?? [])),
       Promise.all(links.map((l) => (l.taskId ? getTask(l.taskId) : null))),
     ]);
+    const states = links.map((link, i) => taskState(link, tasks[i]!, live.get(link.threadId ?? "")));
+    /** A task that waits for its helpers is quiet, but not stopped. */
+    const helped = (id: string) =>
+      links.some(
+        (l, i) =>
+          l.parentId === id &&
+          // bb takes a few seconds to wake the task after its last helper finished.
+          (["working", "needs-input"].includes(states[i]!) || (states[i] === "done" && Date.now() - Date.parse(tasks[i]!.updatedAt) < 60_000)),
+      );
     return links.map((link, i) => {
-      const state = taskState(link, tasks[i]!, live.get(link.threadId ?? ""));
+      const state = states[i] === "stopped" && helped(link.id) ? "working" : states[i]!;
       const closed = state === "done" || state === "canceled";
       if (closed !== link.closed) store.links.close(link.id, closed);
       return {
@@ -238,6 +266,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
         key: link.taskKey,
         title: tasks[i]?.title ?? link.title,
         channelId: link.channelId,
+        parentId: link.parentId,
         state,
         summary: link.summary,
         error: link.lastError,
@@ -270,7 +299,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     return { now: now && now.slice(0, 200), decisions, files: [...files].map(([path, changed]) => ({ path, changed })).slice(0, 100) };
   }
 
-  async function act(id: string, action: "done" | "cancel" | "retry") {
+  async function act(id: string, action: "done" | "cancel" | "retry"): Promise<void> {
     const link = store.links.get(id);
     if (!link) throw new Error("That task no longer exists.");
     if (action === "retry") {
@@ -280,6 +309,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
       changed();
       return;
     }
+    if (action === "cancel") for (const helper of store.links.helpersOf(id)) if (!helper.closed) await act(helper.id, "cancel");
     if (action === "cancel" && link.threadId) {
       const thread = (await liveThreads([link.threadId])).get(link.threadId);
       if (thread && !["idle", "error"].includes(thread.status)) await bb.sdk.threads.stop({ threadId: thread.id });
@@ -343,5 +373,5 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     },
   });
 
-  return { create, finish, view, details, act, say, moveOrigin };
+  return { create, help, finish, view, details, act, say, moveOrigin };
 }
