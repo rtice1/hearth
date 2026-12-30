@@ -491,11 +491,9 @@ export function openStore(storage: BbPluginApi["storage"]) {
       return id;
     }),
     /** Makes a thread the channel's current chat, with the settings it was started with. */
-    setChat: db.transaction((id: string, s: Settings, threadId: string, summary: string | null) => {
+    setChat: db.transaction((id: string, s: Settings, threadId: string) => {
       const now = Date.now();
-      db.prepare(
-        "UPDATE channel_threads SET ended_at = ?, handoff_summary = ? WHERE channel_id = ? AND ended_at IS NULL",
-      ).run(now, summary, id);
+      db.prepare("UPDATE channel_threads SET ended_at = ? WHERE channel_id = ? AND ended_at IS NULL").run(now, id);
       db.prepare("INSERT INTO channel_threads (thread_id, channel_id, started_at) VALUES (?, ?, ?)").run(threadId, id, now);
       update(id, s);
       db.prepare("UPDATE channels SET thread_id = ? WHERE id = ?").run(threadId, id);

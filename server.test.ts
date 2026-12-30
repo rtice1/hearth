@@ -471,6 +471,20 @@ test("only the user closes a task, and an agent cannot reopen it", async () => {
   expect(await t.tasks()).toMatchObject([{ state: "done" }]);
 });
 
+test("a closed task takes a new result once the user wrote in its chat again", async () => {
+  const t = await setup();
+  await t.create();
+  await t.tool("create_task", job, "thr_1");
+  await t.call("task_action", { id: (await t.tasks())[0].id, action: "done" });
+  const closed = Date.parse(t.tracker.get("t1").updatedAt);
+  const said = (initiator: string, createdAt: number) => ({ kind: "conversation", role: "user", initiator, text: "One change", createdAt });
+  t.rows("thr_2", [said("user", closed - 1), said("system", closed + 1)]);
+  await expect(t.tool("finish_task", { summary: "Two" }, "thr_2")).rejects.toThrow("Leave it that way");
+  t.rows("thr_2", [said("user", closed + 1)]);
+  await t.tool("finish_task", { summary: "Two" }, "thr_2");
+  expect(await t.tasks()).toMatchObject([{ state: "review", summary: "Two" }]);
+});
+
 test("a task whose chat could not start shows as failed and can be retried without a duplicate", async () => {
   const t = await setup();
   await t.create();
@@ -614,6 +628,9 @@ test("new notes alone are told to the chat in place, and its answer is not news"
   const t = await setup();
   const id = await t.create();
   await t.greet("thr_1");
+  await t.tool("create_task", job, "thr_1");
+  // The chat stays where it is, so a running task is no reason to wait.
+  t.statuses.set("thr_2", "active");
   t.markRead.mockClear();
   await t.call("add_memory", { id: "everything", text: "Prefers trains" });
   t.send.mockRejectedValueOnce(new Error("Offline"));

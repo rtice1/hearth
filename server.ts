@@ -11,6 +11,7 @@ import { createSchedules } from "./schedules";
 import { createSummaries } from "./summaries";
 import { createTasks, CODE_INSTRUCTIONS, environmentFor, HELPER_INSTRUCTIONS, LEAD_INSTRUCTIONS, TASK_INSTRUCTIONS } from "./tasks";
 import { registerChannelTools, same } from "./tools";
+import { message } from "./lib/message";
 
 /** All of them go into every chat's instructions, so keep them few. */
 const MAX_MEMORIES = 50;
@@ -67,8 +68,6 @@ function settingsOf(channel: Channel): Settings {
   if (!providerId || !model || !reasoningLevel || !permissionMode) throw new Error("Choose an agent first.");
   return { ...channel, providerId, model, reasoningLevel, permissionMode };
 }
-
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export default function plugin(bb: BbPluginApi) {
   const store = openStore(bb.storage);
@@ -179,7 +178,7 @@ export default function plugin(bb: BbPluginApi) {
         ],
       });
       greeting.add(thread.id);
-      store.setChat(channel.id, settings, thread.id, summary);
+      store.setChat(channel.id, settings, thread.id);
       store.briefed(channel.id, fingerprint(need(channel.id)));
       await connectors.apply(channel.id, thread.id);
       if (channel.threadId) {
@@ -202,12 +201,13 @@ export default function plugin(bb: BbPluginApi) {
     const open = store.links.openFrom(threadId);
     const live = await liveThreads([threadId, ...open.flatMap((link) => link.threadId ?? [])]);
     const chat = live.get(threadId);
-    // A running task reports to this chat, so the chat has to stay where it is until then.
+    // A running task reports to this chat, so a chat that will be copied or restarted has to wait for it.
     const waits = open.some((link) => (link.threadId ? !["idle", "error", undefined].includes(live.get(link.threadId)?.status) : !link.lastError));
     const channel = need(id);
-    if (waits || chat?.status !== "idle" || chat.hasPendingInteraction || switching.has(id) || channel.threadId !== threadId) return false;
-
     const brief = fingerprint(channel);
+    const onlyNotes = channel.providerId !== "pi" && store.brief(id)?.split(".")[0] === brief.split(".")[0];
+    if ((waits && !onlyNotes) || chat?.status !== "idle" || chat.hasPendingInteraction || switching.has(id) || channel.threadId !== threadId) return false;
+
     // Pi reads its instructions again whenever its session starts. Others keep the first ones for as long as the chat lives.
     if (channel.providerId === "pi") {
       await bb.sdk.threads.stop({ threadId });
@@ -215,7 +215,7 @@ export default function plugin(bb: BbPluginApi) {
       changed();
       return true;
     }
-    if (store.brief(id)?.split(".")[0] === brief.split(".")[0]) {
+    if (onlyNotes) {
       // Its answer is not news. bb has no way to tell a chat something without one.
       greeting.add(threadId);
       const text = `These notes replace all earlier ones in this chat. ${remembered(id) || "There are none now."}\n\nDo not use tools. Reply with one short line saying you noted it.`;

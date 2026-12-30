@@ -6,14 +6,13 @@ import type { CodeView, Finding, Proactive } from "./contract";
 import { isQuiet } from "./schedules";
 import type { Store, TaskLink } from "./store";
 import type { createTasks, LiveThreads } from "./tasks";
+import { message } from "./lib/message";
 
 /** Auto-fix gives up after this many tries, until it is switched on again. */
 const MAX_TRIES = 3;
 const REVIEW_PATCH_MAX = 120_000;
 /** Roles that may already change the repo. Anyone else's comment could steer an agent that pushes code. */
 const TRUSTED = ["OWNER", "MEMBER", "COLLABORATOR"];
-
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const changes = z.object({
   outcome: z.string(),

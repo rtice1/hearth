@@ -7,6 +7,7 @@ import type { createSchedules } from "./schedules";
 import type { createCode } from "./code";
 import type { createLibrary } from "./library";
 import type { createTasks } from "./tasks";
+import { message } from "./lib/message";
 
 const COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899"];
 const MODES = settingsSchema.shape.permissionMode.options;
@@ -220,7 +221,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
             },
           ],
         })
-        .catch((error) => bb.log.warn(`${target.name} was not told about ${link.taskKey}: ${error instanceof Error ? error.message : String(error)}`));
+        .catch((error) => bb.log.warn(`${target.name} was not told about ${link.taskKey}: ${message(error)}`));
       return `${started} The result and all further talk about it go to that channel, not here. Link for the user: [${target.name}](/threads/${store.currentChat(chat)})`;
     },
   });

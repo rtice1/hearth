@@ -62,7 +62,7 @@ Choices and findings that differ from PLAN.md.
 - Messages are bubbles, as in Duet, and the user's take the channel's color. (Since Phase 6 only the user's are; replies are plain text.) bb has no option for this, so `chat-view.tsx` styles bb's own markup (`data-message-column`, `data-wide-block`). If a bb update renames those, the chat falls back to bb's plain look.
 - The channel's name opens its menu: Settings, order and archive. On phones a Chat/Tasks bar sits under the message box and hides while typing.
 - "Add a task" sends the request to the channel's chat, and its agent starts the task. In All tasks it goes to Everything, which picks the channel.
-- A new channel starts with Everything's agent, model and reasoning, but with that agent's most careful permission mode.
+- A new channel made in the form starts with Everything's agent, model and reasoning, but with that agent's most careful permission mode. One that Everything makes itself on its own agent also gets its permission mode, and never more than that.
 - Not copied from Duet: dragging channels, search, voice, scheduled tasks and the Make tab.
 - A group is only a name on its channels, so it disappears with its last channel. Duet keeps empty groups. Groups are separate from a channel's settings, so moving a channel never restarts its chat.
 - Everything can group channels when asked. Its instructions changed, so `BRIEFING` is 3, but channel chats were moved to 3 as well because nothing changed for them.
@@ -144,7 +144,7 @@ Choices and findings that differ from PLAN.md.
 - Opening a chat brings it up to date by itself, so nobody has to press "Start new chat". That button stays in settings, for a fresh start and for changes to the agent, purpose, permissions, project or machine.
 - Hearth keeps a fingerprint of what each chat was told: its instructions, tools and notes. Only a chat whose fingerprint changed is updated. This also brings new notes to chats that already run. Raise `BRIEFING` only when a tool's own description or inputs change.
 - A chat's own note does not count as a change, because the chat wrote it.
-- When only notes changed, a Claude chat is not copied. It gets the notes as a hidden message and answers with one short line, which is marked as read. bb has no way to tell a chat something without an answer: its message hook can only allow, hold or refuse a message.
+- When only notes changed, a Claude chat is not copied. It gets the notes as a hidden message and answers with one short line, which is marked as read. It does not wait for running tasks, because the chat stays where it is. bb has no way to tell a chat something without an answer: its message hook can only allow, hold or refuse a message.
 - Pi reads its instructions again when its session restarts, so Hearth stops the idle session. Claude keeps its first instructions for as long as a chat lives, so Hearth forks the chat with the new ones as hidden context. The copy has every message and Claude remembers them. Clearing the chat was tried first, and lost both.
 - The old copy is hidden, not archived: archiving in bb takes the chat's tasks along. Old copies stay in bb and are not listed as past chats.
 - A chat waits while it or one of its tasks works, while it has a question open, and while there is unsent text on this device. It tries again after the next turn or the next time it is opened.
@@ -159,6 +159,7 @@ Choices and findings that differ from PLAN.md.
 - Everything still answers questions about progress. For changes to running work it points to the channel, and starts no second task.
 - If the channel has no chat, the result comes to Everything, so it is not lost. Tasks that already ran before this change also still report to Everything.
 - Links in old messages lead to the chat's current copy after an update.
+- A closed task takes a new result only if the user wrote in its chat after it was closed. Then it goes back to review.
 
 ## Releases
 

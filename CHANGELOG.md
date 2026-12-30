@@ -17,6 +17,7 @@ What changed for people who use Hearth. The format follows [Keep a Changelog](ht
 ### Fixed
 
 - A task that waited to start while its channel's chat was updated reported to the hidden old chat.
+- More work asked for in a finished task's own chat could not be handed in. The task now comes back for review.
 - Asking a finished task for a change after "Start new chat" sent the result to the past chat.
 - A chat could stay muted after quiet hours, or alert during them, when bb did not accept the change the first time.
 - "Start new chat" lost the channel's alert level.

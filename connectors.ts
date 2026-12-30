@@ -2,9 +2,9 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { Channel, ConnectorView } from "./contract";
 import type { Store } from "./store";
+import { message } from "./lib/message";
 
 const GATEWAY = "bb--mcp-gateway";
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const connection = z.object({ id: z.string(), name: z.string(), url: z.string(), enabled: z.boolean(), needsSignIn: z.boolean() });
 const probe = z.object({ ok: z.boolean(), error: z.string().optional(), reason: z.string().optional() });

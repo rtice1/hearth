@@ -12,7 +12,7 @@ export const TOUCH = "max-md:pointer-coarse:h-11";
 const ROW =
   "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-150 hover:duration-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:pointer-coarse:min-h-11";
 
-export const messageOf = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
+export { message as messageOf } from "./lib/message";
 
 export function Problem({ children }: { children: ReactNode }) {
   return (

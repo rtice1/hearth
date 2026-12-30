@@ -4,6 +4,7 @@ import { listAgents } from "./agents";
 import { PERSONAL_PROJECT, settingsSchema } from "./contract";
 import type { Store } from "./store";
 import { environmentFor } from "./tasks";
+import { message } from "./lib/message";
 
 const HOUR_MS = 60 * 60_000;
 const TRANSCRIPT_CHARS = 12_000;
@@ -11,8 +12,6 @@ const KEY = "summary-model";
 
 const summaryModel = settingsSchema.pick({ providerId: true, model: true, reasoningLevel: true, permissionMode: true });
 type SummaryModel = z.infer<typeof summaryModel>;
-
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const promptFor = (name: string, previous: string | null, transcript: string) =>
   `Summarize the current state of the channel ${JSON.stringify(name)} for its owner: what is going on, what was decided, and what is still open. Use at most 60 words of plain text, most important first. Do not use tools. Reply with only the summary.

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { PERSONAL_PROJECT, proactiveSchema, type Channel, type Proactive, type ScheduleView, type TaskView } from "./contract";
 import type { Schedule, Store } from "./store";
 import type { createTasks } from "./tasks";
+import { message } from "./lib/message";
 
 const HOUR_MS = 60 * 60_000;
 /** A task waits this long before a check-in mentions it. */
@@ -26,7 +27,6 @@ type Automation = z.infer<typeof automation>;
 const level = z.enum(["inherit", "all", "input-only", "muted"]);
 type Level = z.infer<typeof level>;
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const timezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const minutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
 const WAITING: TaskView["state"][] = ["needs-input", "review", "failed", "stopped"];
