@@ -275,6 +275,45 @@ test("order and settings survive a reload", async () => {
   expect(channels[2]).toMatchObject({ purpose: "Plan trips", threadId: "thr_1" });
 });
 
+test("groups keep their channels together and their place, and moving a channel leaves its chat alone", async () => {
+  const t = await setup();
+  const [a, b, c, d] = [await t.create({ name: "A" }), await t.create({ name: "B" }), await t.create({ name: "C" }), await t.create({ name: "D" })];
+  const layout = async () => (await t.channels()).slice(1).map((ch) => `${ch.group ?? "-"}:${ch.name}`).join(" ");
+  const chat = (await t.find(a)).threadId;
+  await t.call("set_group", { id: b, group: "Work" });
+  await t.call("set_group", { id: c, group: "Home" });
+  // Spelled differently, still the same group.
+  await t.call("set_group", { id: a, group: "work" });
+  expect(await layout()).toBe("-:D Work:B Work:A Home:C");
+  expect((await t.find(a)).threadId).toBe(chat);
+  await t.call("move", { id: a, by: -1 });
+  // Never out of its group.
+  await t.call("move", { id: a, by: -1 });
+  expect(await layout()).toBe("-:D Work:A Work:B Home:C");
+  await t.call("move_group", { group: "Home", by: -1 });
+  expect(await layout()).toBe("-:D Home:C Work:A Work:B");
+  await t.call("set_group", { id: d, group: "Home" });
+  await t.call("set_group", { id: c, group: null });
+  expect(await layout()).toBe("-:C Home:D Work:A Work:B");
+  await t.call("rename_group", { group: "Home", name: "House" });
+  await t.call("rename_group", { group: "House", name: "work" });
+  expect(await layout()).toBe("-:C Work:A Work:B Work:D");
+  await t.call("rename_group", { group: "Work", name: null });
+  expect(await layout()).toBe("-:C -:A -:B -:D");
+  await t.call("set_group", { id: "everything", group: "Work" });
+  expect((await t.find("everything")).group).toBeNull();
+});
+
+test("Everything can group channels when asked", async () => {
+  const t = await setup();
+  const main = await t.startEverything();
+  await t.tool("create_channel", { name: "Garden", purpose: "Plants", group: "Home" }, main);
+  expect((await t.channels())[1]!.group).toBe("Home");
+  expect(await t.tool("list_channels", {}, main)).toContain("Home");
+  await t.tool("update_channel", { channel: "Garden", group: "" }, main);
+  expect((await t.channels())[1]!.group).toBeNull();
+});
+
 test("Everything is briefed on the workspace and can create a channel like itself", async () => {
   const t = await setup();
   const main = await t.startEverything();

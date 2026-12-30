@@ -1,11 +1,19 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useBbNavigate, useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
 import { ListLoadingPlaceholder } from "@/components/ui/list-loading-placeholder";
 import { cn } from "@/lib/utils";
 import { useTasks } from "./app-tasks";
 import type { ChannelView, rpcContract } from "./contract";
-import { ChannelIcon, Count, messageOf, Problem, Row, Spinner } from "./ui";
+import { ChannelIcon, Count, IconButton, messageOf, NameForm, Problem, Row, Spinner } from "./ui";
 
 export const PANEL = "channels";
 export const NEW = "new";
@@ -53,10 +61,78 @@ function Status({ channel, selected }: { channel: ChannelView; selected: boolean
   );
 }
 
+const COLLAPSED = "channels:collapsed";
+export const groupsOf = (channels: ChannelView[]) => [...new Set(channels.filter((c) => !c.archived).flatMap((c) => c.group ?? []))];
+
+function GroupHeader({ name, open, badge, onToggle, onAdd, refetch }: {
+  name: string;
+  open: boolean;
+  /** What a closed group is hiding. */
+  badge: ReactNode;
+  onToggle: () => void;
+  onAdd: () => void;
+  refetch: () => void;
+}) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [renaming, setRenaming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = (work: Promise<unknown>) => {
+    setError(null);
+    work.then(refetch, (cause) => setError(messageOf(cause)));
+  };
+  if (renaming)
+    return (
+      <NameForm
+        label="Group name"
+        initial={name}
+        onDone={(next) => {
+          setRenaming(false);
+          if (next && next !== name) run(rpc.call("rename_group", { group: name, name: next }));
+        }}
+      />
+    );
+  const quiet = "pointer-fine:opacity-0 group-hover/head:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100";
+  return (
+    <>
+      <div className="group/head flex items-center rounded-lg pr-1 hover:bg-state-hover">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={onToggle}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:pointer-coarse:min-h-11"
+        >
+          <Icon name="Folder" className="size-5 shrink-0 p-0.5 text-muted-foreground" />
+          <span className="truncate font-medium">{name}</span>
+          <Icon name="ChevronDown" className={cn("size-4 shrink-0 text-muted-foreground", !open && "-rotate-90")} />
+          <span className="flex-1" />
+          {!open && badge}
+        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon" aria-label={`${name} actions`} className={cn("size-7 shrink-0 text-muted-foreground max-md:pointer-coarse:size-11", quiet)}>
+              <Icon name="MoreHorizontal" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => setRenaming(true)}>Rename group</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => run(rpc.call("move_group", { group: name, by: -1 }))}>Move up</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => run(rpc.call("move_group", { group: name, by: 1 }))}>Move down</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => run(rpc.call("rename_group", { group: name, name: null }))}>Ungroup channels</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <IconButton icon="Plus" label={`New channel in ${name}`} className={quiet} onClick={onAdd} />
+      </div>
+      {error && <Problem>{error}</Problem>}
+    </>
+  );
+}
+
 /** Takes the place of bb's thread list while the Channels page is open. On phones bb shows it as a drawer. */
 export function ChannelsSidebar({ subPath }: { subPath: string }) {
   const navigate = useBbNavigate();
-  const { channels, error } = useChannels(subPath);
+  const { channels, error, refetch } = useChannels(subPath);
+  const [collapsed, setCollapsed] = useState<string[]>(() => JSON.parse(localStorage.getItem(COLLAPSED) ?? "[]"));
   const { waiting } = useTasks(subPath);
   const [id = "", view] = subPath.split("/");
   const open = (next: string) => navigate.toPluginPanel(PANEL, { subPath: next });
@@ -87,6 +163,18 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
   };
   const live = channels.filter((c) => c.kind === "channel" && !c.archived);
   const archived = channels.filter((c) => c.archived);
+  const branch = (items: ChannelView[]) =>
+    items.map((c) => (
+      <li key={c.id} className="relative pl-7.5">
+        <span aria-hidden="true" className="absolute left-4 top-0 h-1/2 w-3 rounded-bl-lg border-b border-l border-border" />
+        {row(c)}
+      </li>
+    ));
+  const toggle = (group: string) => {
+    const next = collapsed.includes(group) ? collapsed.filter((g) => g !== group) : [...collapsed, group];
+    localStorage.setItem(COLLAPSED, JSON.stringify(next));
+    setCollapsed(next);
+  };
   return (
     <nav aria-label="Channels" className="h-full space-y-1 overflow-y-auto p-2">
       {error && <Problem>{error}</Problem>}
@@ -94,12 +182,32 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
         <div key={c.id}>{row(c)}</div>
       ))}
       <ul className="space-y-1">
-        {live.map((c) => (
-          <li key={c.id} className="relative pl-7.5">
-            <span aria-hidden="true" className="absolute left-4 top-0 h-1/2 w-3 rounded-bl-lg border-b border-l border-border" />
-            {row(c)}
-          </li>
-        ))}
+        {branch(live.filter((c) => !c.group))}
+        {groupsOf(live).map((group) => {
+          const members = live.filter((c) => c.group === group);
+          const shown = !collapsed.includes(group);
+          // The open channel stays in view, as its group may have been closed around it.
+          const hidden = shown ? [] : members.filter((c) => c.id !== selectedId);
+          const news = hidden.find(isBlocked) ?? hidden.find((c) => c.status === "unread");
+          return (
+            <li key={group} className="pt-2">
+              <GroupHeader
+                name={group}
+                open={shown}
+                badge={
+                  <>
+                    {news && <Status channel={news} selected={false} />}
+                    {count(waiting.filter((t) => hidden.some((c) => c.id === t.channelId)))}
+                  </>
+                }
+                onToggle={() => toggle(group)}
+                onAdd={() => open(`${NEW}/${members[0]!.id}`)}
+                refetch={refetch}
+              />
+              <ul className="space-y-1 pt-1">{branch(members.filter((c) => !hidden.includes(c)))}</ul>
+            </li>
+          );
+        })}
         <li className="pl-7.5">
           <Row active={selectedId === NEW} onClick={() => open(NEW)}>
             <Icon name="Plus" className="size-5 shrink-0 p-0.5 text-muted-foreground" />

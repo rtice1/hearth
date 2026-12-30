@@ -17,6 +17,7 @@ export const settingsSchema = z.object({
   machineId: z.string().min(1).nullable(),
 });
 export type Settings = z.infer<typeof settingsSchema>;
+export const groupName = z.string().trim().min(1).max(60);
 
 const channelSchema = settingsSchema.extend({
   id: z.string(),
@@ -27,6 +28,8 @@ const channelSchema = settingsSchema.extend({
   reasoningLevel: z.string().nullable(),
   permissionMode: settingsSchema.shape.permissionMode.nullable(),
   threadId: z.string().nullable(),
+  /** A heading in the channel list. It exists as long as a channel is in it. */
+  group: z.string().nullable(),
   archived: z.boolean(),
   summary: z.string().nullable(),
   summaryUpdatedAt: z.number().nullable(),
@@ -77,7 +80,8 @@ export const rpcContract = defineRpcContract({
     }),
   },
   save: {
-    input: z.object({ id: z.string().nullable(), settings: settingsSchema, newChat: z.boolean() }),
+    // `group` is for a new channel. Later moves go through set_group, which never touches the chat.
+    input: z.object({ id: z.string().nullable(), settings: settingsSchema, newChat: z.boolean(), group: groupName.nullish() }),
     // "needs-new-chat": nothing was saved. Call again with newChat once the user agrees.
     output: z.object({ result: z.enum(["saved", "switching", "needs-new-chat"]), id: z.string().nullable() }),
   },
@@ -91,5 +95,9 @@ export const rpcContract = defineRpcContract({
   summary_settings: { input: z.null(), output: z.object({ model: summaryChoice, error: z.string().nullable() }) },
   set_summary_model: { input: z.object({ model: summaryChoice }), output: z.null() },
   move: { input: idInput.extend({ by: z.union([z.literal(-1), z.literal(1)]) }), output: z.null() },
+  set_group: { input: idInput.extend({ group: groupName.nullable() }), output: z.null() },
+  // A null name ungroups its channels. An existing name merges the two.
+  rename_group: { input: z.object({ group: z.string(), name: groupName.nullable() }), output: z.null() },
+  move_group: { input: z.object({ group: z.string(), by: z.union([z.literal(-1), z.literal(1)]) }), output: z.null() },
   archive: { input: idInput.extend({ archived: z.boolean() }), output: z.null() },
 });

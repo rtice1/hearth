@@ -1,7 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { listAgents } from "./agents";
-import { settingsSchema, type Channel, type ChannelView, type Settings } from "./contract";
+import { groupName, settingsSchema, type Channel, type ChannelView, type Settings } from "./contract";
 import type { Store } from "./store";
 import type { createTasks } from "./tasks";
 
@@ -11,7 +11,7 @@ const MODES = settingsSchema.shape.permissionMode.options;
 type Deps = {
   store: Store;
   tasks: ReturnType<typeof createTasks>;
-  save(input: { id: string | null; settings: Settings; newChat: boolean }): Promise<{ result: string; id: string | null }>;
+  save(input: { id: string | null; settings: Settings; newChat: boolean; group?: string | null }): Promise<{ result: string; id: string | null }>;
   status(channels: Channel[]): Promise<ChannelView["status"][]>;
 };
 
@@ -87,6 +87,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
           model: c.model,
           permissions: c.permissionMode,
           status: c.id === caller.id ? "this chat" : statuses[i],
+          group: c.group,
           archived: c.archived,
           tasks: open
             .filter((t) => t.channelId === c.id && t.state !== "done" && t.state !== "canceled")
@@ -188,10 +189,11 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
       name: settingsSchema.shape.name.describe("Short topic name"),
       purpose: settingsSchema.shape.purpose.min(1).describe("One or two sentences on what belongs in this channel"),
       icon: settingsSchema.shape.icon.optional().describe("The icon that suits the topic best"),
+      group: groupName.optional().describe("Group to list it under. Only if the user asked."),
       agent: z.string().optional().describe("Agent name or id from list_channels. Omit unless the user named one."),
       model: z.string().optional().describe("Model name or id. Omit unless the user named one."),
     }),
-    async execute({ name, purpose, icon, agent, model }, { threadId }) {
+    async execute({ name, purpose, icon, group, agent, model }, { threadId }) {
       const caller = everything(threadId);
       const channels = store.list();
       const existing = channels.find((c) => same(c.name, name));
@@ -207,7 +209,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
         machineId: caller.machineId,
         ...(await agentSettings(caller, caller, { agent, model })),
       };
-      const { id } = await save({ id: null, settings, newChat: false });
+      const { id } = await save({ id: null, settings, newChat: false, group });
       const started = store.get(id!)?.threadId;
       return `Created the channel ${name} on ${settings.providerId} with ${settings.model}. ${
         started ? "Its chat is ready in the Channels list." : "Its chat did not start. The user can open the channel to see why and try again."
@@ -218,7 +220,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
   bb.agents.registerTool({
     name: "update_channel",
     description:
-      "Rename a channel, change its purpose, agent or model, or archive or restore it. A new purpose or agent replaces its chat with a new one that gets a summary; the old chat is kept.",
+      "Rename a channel, change its purpose, agent, model or group, or archive or restore it. A new purpose or agent replaces its chat with a new one that gets a summary; the old chat is kept.",
     presentation: { label: { pending: "Updating channel", completed: "Updated channel" } },
     parameters: z.object({
       channel: z.string().describe("Current channel name"),
@@ -227,6 +229,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
       icon: settingsSchema.shape.icon.optional(),
       agent: z.string().optional(),
       model: z.string().optional(),
+      group: z.string().trim().max(60).optional().describe("Group to move it to, new or existing. Empty takes it out of its group."),
       archived: z.boolean().optional().describe("true to archive, false to restore"),
       user_agreed_to_new_chat: z.boolean().optional().describe("Set only after the user agreed to replace the chat"),
     }),
@@ -257,11 +260,15 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
           return `Nothing was changed. This replaces ${target.name}'s chat with a new one that starts from a summary. The old chat stays under Past chats. Ask the user if that is fine, then call again with user_agreed_to_new_chat.`;
         done.push(result === "switching" ? "Saving, and moving to a new chat now" : "Saved the changes");
       }
+      if (input.group !== undefined) {
+        store.setGroup(target.id, input.group || null);
+        done.push(input.group ? `Moved it to ${input.group}` : "Took it out of its group");
+      }
       if (input.archived !== undefined) {
         store.archive(target.id, input.archived);
-        bb.realtime.publish("changed", null);
         done.push(input.archived ? "Archived it" : "Restored it");
       }
+      bb.realtime.publish("changed", null);
       return done.length ? `${done.join(". ")}.` : "Nothing to change.";
     },
   });

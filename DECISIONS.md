@@ -63,4 +63,6 @@ Choices and findings that differ from PLAN.md.
 - The channel's name opens its menu: Settings, order and archive. On phones a Chat/Tasks bar sits under the message box and hides while typing.
 - "Add a task" sends the request to the channel's chat, and its agent starts the task. In All tasks it goes to Everything, which picks the channel.
 - A new channel starts with Everything's agent, model and reasoning, but with that agent's most careful permission mode.
-- Not copied from Duet: channel groups, search, voice, scheduled tasks and the Make tab.
+- Not copied from Duet: dragging channels, search, voice, scheduled tasks and the Make tab.
+- A group is only a name on its channels, so it disappears with its last channel. Duet keeps empty groups. Groups are separate from a channel's settings, so moving a channel never restarts its chat.
+- Everything can group channels when asked. Its instructions changed, so `BRIEFING` is 3, but channel chats were moved to 3 as well because nothing changed for them.

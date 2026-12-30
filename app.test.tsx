@@ -7,7 +7,7 @@ const app = await loadPluginApp(() => import("./app"));
 const channel = {
   id: "c1", kind: "channel", name: "Travel", purpose: "Plan trips", color: "#3b82f6", icon: "Globe",
   providerId: "claude-code", model: "sonnet", reasoningLevel: "medium", permissionMode: "accept-edits",
-  projectId: "proj_personal", machineId: null, threadId: "thr_1", archived: false,
+  projectId: "proj_personal", machineId: null, threadId: "thr_1", group: null as string | null, archived: false,
   status: "needs-input", error: null, outdated: false, pastChats: [], summary: null, summaryUpdatedAt: null,
 };
 const everything = { ...channel, id: "everything", kind: "everything", name: "Everything", purpose: "", status: "idle", summary: null };
@@ -15,11 +15,14 @@ const task = {
   id: "k1", key: "TRAVEL-1", title: "Compare trains", channelId: "c1", state: "review",
   summary: "Done", error: null, threadId: "thr_9", updatedAt: 1,
 };
+const packing = { ...channel, id: "c2", name: "Packing", status: "unread", group: "Trips" };
 const actions: unknown[] = [];
 const render = (subPath: string, save?: (input: any) => unknown, component = app.navPanels[0]!.component) =>
   renderSlot({ ...app.navPanels[0]!, component }, { subPath }, {
     rpc: {
-      list: () => ({ channels: [everything, channel] }),
+      list: () => ({ channels: [everything, channel, packing] }),
+      set_group: (input: unknown) => (actions.push(input), null),
+      rename_group: (input: unknown) => (actions.push(input), null),
       summary_settings: () => ({ model: { providerId: "claude-code", model: "sonnet" }, error: "Out of credit" }),
       tasks: () => ({ tasks: [task, { ...task, id: "k2", title: "Book hotel", state: "working" }, { ...task, id: "k3", title: "Quit early", state: "stopped" }] }),
       archive: (input: unknown) => (actions.push(input), null),
@@ -146,4 +149,48 @@ test("a new channel takes its agent from Everything but the most careful permiss
   await waitFor(() => expect(saved).toHaveLength(1));
   expect(saved[0]).toMatchObject({ name: "Garden", color: "#10b981", providerId: "claude-code", model: "sonnet", permissionMode: "accept-edits" });
   page.lifecycle.unmount();
+});
+
+test("a closed group hides its channels but still shows their news, and can be renamed", async () => {
+  actions.length = 0;
+  localStorage.clear();
+  const list = renderSidebar("");
+  const group = await list.findByRole("button", { name: "Trips" });
+  await list.findByRole("button", { name: /^Packing/ });
+  fireEvent.click(group);
+  expect(list.queryByRole("button", { name: /^Packing/ })).toBeNull();
+  await list.findByRole("button", { name: /Trips.*New reply/ });
+  list.lifecycle.unmount();
+  // Still closed next time, unless the open channel is in it.
+  const again = renderSidebar("c2");
+  await again.findByRole("button", { name: /^Packing/ });
+  expect(again.getByRole("button", { name: "Trips" }).getAttribute("aria-expanded")).toBe("false");
+
+  fireEvent.keyDown(again.getByRole("button", { name: "Trips actions" }), { key: "Enter" });
+  fireEvent.click(await again.findByRole("menuitem", { name: "Rename group" }));
+  fireEvent.change(await again.findByRole("textbox", { name: "Group name" }), { target: { value: "Travels" } });
+  fireEvent.click(again.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(actions).toEqual([{ group: "Trips", name: "Travels" }]));
+  again.lifecycle.unmount();
+});
+
+test("a channel can be moved to a new group, and a new one starts in the group it was added from", async () => {
+  actions.length = 0;
+  const page = render("c1");
+  fireEvent.keyDown(await page.findByRole("button", { name: "Travel" }), { key: "Enter" });
+  await page.findByRole("menuitem", { name: "Trips" });
+  fireEvent.click(page.getByRole("menuitem", { name: "New group" }));
+  fireEvent.change(await page.findByRole("textbox", { name: "New group name" }), { target: { value: "Fun" } });
+  fireEvent.click(page.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(actions).toEqual([{ id: "c1", group: "Fun" }]));
+  page.lifecycle.unmount();
+
+  const saved: any[] = [];
+  const form = render("new/c2", (input) => (saved.push(input), { result: "saved", id: "c3" }));
+  await form.findByRole("heading", { name: "New channel in Trips" });
+  fireEvent.change(await form.findByRole("textbox", { name: "Name" }), { target: { value: "Maps" } });
+  fireEvent.change(form.getByRole("textbox", { name: "Purpose" }), { target: { value: "Maps" } });
+  fireEvent.click(form.getByRole("button", { name: "Create channel" }));
+  await waitFor(() => expect(saved[0]).toMatchObject({ group: "Trips", settings: { name: "Maps" } }));
+  form.lifecycle.unmount();
 });

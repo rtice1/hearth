@@ -9,6 +9,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -17,13 +18,13 @@ import { Input } from "@/components/ui/input";
 import { ListLoadingPlaceholder } from "@/components/ui/list-loading-placeholder";
 import { SettingsRowList, SettingsSection, SettingsWithControl } from "@/components/ui/settings-section";
 import { Textarea } from "@/components/ui/textarea";
-import { ChannelsSidebar, isBlocked, NEW, PANEL, useChannels } from "./app-sidebar";
+import { ChannelsSidebar, groupsOf, isBlocked, NEW, PANEL, useChannels } from "./app-sidebar";
 import { cn } from "@/lib/utils";
 import { TaskList, TaskPage, useTasks } from "./app-tasks";
 import { ChatView } from "./chat-view";
 import type { ChannelView, rpcContract, Settings } from "./contract";
 import { CHANNEL_ICONS } from "./icons";
-import { Bar, ChannelIcon, Count, IconButton, messageOf, PickerRow, Problem, Row, SectionLabel, TOUCH, type Choice } from "./ui";
+import { Bar, ChannelIcon, Count, IconButton, messageOf, NameForm, PickerRow, Problem, Row, SectionLabel, TOUCH, type Choice } from "./ui";
 
 const PERMISSIONS = {
   "accept-edits": "Accept edits, ask for the rest",
@@ -183,10 +184,12 @@ const COLORS = {
 };
 const PICKED = "aria-pressed:ring-2 aria-pressed:ring-foreground";
 
-function SettingsForm({ channel, defaults, onSaved, refetch }: {
+function SettingsForm({ channel, defaults, group, onSaved, refetch }: {
   channel: ChannelView | null;
   /** A new channel starts with this one's agent. */
   defaults?: ChannelView;
+  /** The group a new channel goes in. */
+  group?: string | null;
   onSaved: (id: string) => void;
   refetch: () => void;
 }) {
@@ -262,7 +265,7 @@ function SettingsForm({ channel, defaults, onSaved, refetch }: {
   const save = (newChat: boolean) =>
     run(async () => {
       const settings = { ...form, permissionMode: form.permissionMode as Settings["permissionMode"], machineId };
-      const saved = await rpc.call("save", { id: channel?.id ?? null, settings, newChat });
+      const saved = await rpc.call("save", { id: channel?.id ?? null, settings, newChat, group: group ?? null });
       if (saved.result === "needs-new-chat") setConfirming(true);
       else if (saved.id) onSaved(saved.id);
     });
@@ -472,8 +475,10 @@ function SettingsForm({ channel, defaults, onSaved, refetch }: {
 const TASKS_OPEN = "channels:tasks-open";
 
 /** The channel's name, which opens its menu. */
-function ChannelMenu({ channel, openSettings, onError, refetch }: {
+function ChannelMenu({ channel, groups, openSettings, onNewGroup, onError, refetch }: {
   channel: ChannelView;
+  groups: string[];
+  onNewGroup: () => void;
   openSettings: () => void;
   onError: (error: string | null) => void;
   refetch: () => void;
@@ -501,6 +506,17 @@ function ChannelMenu({ channel, openSettings, onError, refetch }: {
               <>
                 <DropdownMenuItem onSelect={() => run(rpc.call("move", { id, by: -1 }))}>Move up</DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => run(rpc.call("move", { id, by: 1 }))}>Move down</DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>Move to group</DropdownMenuLabel>
+                {groups.filter((g) => g !== channel.group).map((group) => (
+                  <DropdownMenuItem key={group} onSelect={() => run(rpc.call("set_group", { id, group }))}>
+                    {group}
+                  </DropdownMenuItem>
+                ))}
+                {channel.group && (
+                  <DropdownMenuItem onSelect={() => run(rpc.call("set_group", { id, group: null }))}>No group</DropdownMenuItem>
+                )}
+                <DropdownMenuItem onSelect={onNewGroup}>New group</DropdownMenuItem>
               </>
             )}
             <DropdownMenuSeparator />
@@ -543,14 +559,19 @@ function TabBar({ tab, waiting, open }: { tab: "chat" | "tasks"; waiting: number
   );
 }
 
-/** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "new", "tasks", "tasks/<channel id>", "task/<id>". */
+/** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "new", "new/<id of a channel in the same group>", "tasks", "tasks/<channel id>", "task/<id>". */
 function ChannelsPanel({ subPath }: { subPath: string }) {
   const navigate = useBbNavigate();
   const { channels, error, refetch } = useChannels(subPath);
   const tasks = useTasks(subPath);
   const [showTasks, setShowTasks] = useState(() => localStorage.getItem(TASKS_OPEN) !== "no");
+  const rpc = useRpc<typeof rpcContract>();
   const [menuError, setMenuError] = useState<string | null>(null);
-  useEffect(() => setMenuError(null), [subPath]);
+  const [naming, setNaming] = useState(false);
+  useEffect(() => {
+    setMenuError(null);
+    setNaming(false);
+  }, [subPath]);
   const [id = "", view = ""] = subPath.split("/");
   const open = (next: string) => navigate.toPluginPanel(PANEL, { subPath: next });
   // Replace, so the system Back gesture does not reopen the page just closed.
@@ -568,7 +589,8 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   const settings = creating || (!task && !onTasks && view === "settings");
   const chatting = !settings && !task && !onTasks;
   const all = channel.kind === "everything";
-  const title = task ? task.title : creating ? "New channel" : onTasks ? (all ? "All tasks" : `${channel.name} tasks`) : channel.name;
+  const newGroup = creating ? channels.find((c) => c.id === view)?.group : undefined;
+  const title = task ? task.title : creating ? (newGroup ? `New channel in ${newGroup}` : "New channel") : onTasks ? (all ? "All tasks" : `${channel.name} tasks`) : channel.name;
   const waiting = tasks.waiting.filter((t) => all || t.channelId === channel.id).length;
   const openSettings = () => open(`${channel.id}/settings`);
   const list = (
@@ -605,7 +627,14 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
                 {settings && <IconButton icon="ChevronLeft" label="Back" onClick={() => back(creating ? "" : channel.id)} />}
                 <h2 className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium">
                   {chatting ? (
-                    <ChannelMenu channel={channel} openSettings={openSettings} onError={setMenuError} refetch={refetch} />
+                    <ChannelMenu
+                      channel={channel}
+                      groups={groupsOf(channels)}
+                      openSettings={openSettings}
+                      onNewGroup={() => setNaming(true)}
+                      onError={setMenuError}
+                      refetch={refetch}
+                    />
                   ) : (
                     <>
                       {!creating && !(onTasks && all) && <ChannelIcon channel={channel} className="ml-1" />}
@@ -615,6 +644,17 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
                 </h2>
                 {chatting && toggle}
               </header>
+              {naming && (
+                <Bar>
+                  <NameForm
+                    label="New group name"
+                    onDone={(group) => {
+                      setNaming(false);
+                      if (group) rpc.call("set_group", { id: channel.id, group }).then(refetch, (cause) => setMenuError(messageOf(cause)));
+                    }}
+                  />
+                </Bar>
+              )}
               {(menuError ?? error) && <Bar><Problem>{menuError ?? error}</Problem></Bar>}
               {onTasks ? (
                 list
@@ -623,6 +663,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
                   key={creating ? NEW : channel.id}
                   channel={creating ? null : channel}
                   defaults={everything}
+                  group={newGroup}
                   onSaved={back}
                   refetch={refetch}
                 />
