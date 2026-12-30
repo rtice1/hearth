@@ -304,6 +304,22 @@ test("groups keep their channels together and their place, and moving a channel 
   expect((await t.find("everything")).group).toBeNull();
 });
 
+test("a dragged channel lands where it was dropped", async () => {
+  const t = await setup();
+  const [a, b, c] = [await t.create({ name: "A" }), await t.create({ name: "B" }), await t.create({ name: "C" })];
+  const layout = async () => (await t.channels()).slice(1).map((ch) => `${ch.group ?? "-"}:${ch.name}`).join(" ");
+  await t.call("place", { id: c, group: null, before: a });
+  expect(await layout()).toBe("-:C -:A -:B");
+  await t.call("place", { id: c, group: null, before: null });
+  expect(await layout()).toBe("-:A -:B -:C");
+  await t.call("place", { id: b, group: "Work", before: null });
+  await t.call("place", { id: a, group: "Work", before: b });
+  expect(await layout()).toBe("-:C Work:A Work:B");
+  // Dropped on itself.
+  await t.call("place", { id: a, group: "Work", before: a });
+  expect((await layout()).split(" ")).toHaveLength(3);
+});
+
 test("Everything can group channels when asked", async () => {
   const t = await setup();
   const main = await t.startEverything();
