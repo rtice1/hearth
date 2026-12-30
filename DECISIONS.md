@@ -42,7 +42,7 @@ Choices and findings that differ from PLAN.md.
 
 ## Phase 4
 
-- The screens use bb's own components, added from its registry at the 0.52.1 tag (`components.json`). They are ours to edit. `components/ui/icon.tsx` draws its own outlines, because bb's version wraps `experimental_Icon`.
+- The screens use bb's own components, added from its registry at the 0.52.1 tag (`components.json`). They are ours to edit.
 - Touch targets are 44 px on phones, a little larger than bb's 36 to 40 px.
 - Summaries are off until a model is chosen in Everything's Settings. Every 10 minutes the plugin looks for channels with new activity whose last summary is at least an hour old.
 - A summary is written by a hidden bb chat on the chosen model with the most careful permission mode that agent has. Hidden chats do not notify. They are archived afterwards, not deleted.
@@ -51,5 +51,6 @@ Choices and findings that differ from PLAN.md.
 - We send no notifications of our own. bb already alerts for questions, approvals and errors in any chat, and a finished task makes its parent chat reply, which alerts too. Ours would be duplicates.
 - Weak models can finish work without calling `finish_task`. The task message now repeats the instruction, and a task that stops without handing in counts as waiting for the user.
 - A new chat's "ready" line is marked read, so creating a channel does not look like news.
-- A count on Channels in bb's navigation needs `experimental_useBadge`, so it waits for Tim's approval. Badges inside the page do not.
+- Tim approved `experimental_Icon` (bb's icons) and `experimental_useBadge` (the count on Channels in bb's navigation). A bb update could break either.
 - `test/routing.mjs` runs the requests in `test/routing.json` against a throwaway bb. The first draft of 20 got 20 right on Muse Glimmer (Pi). Tim has not reviewed the requests yet.
+- For now everything runs on this Mac, so Phase 5 (Mac Mini) waits. Only Claude and Pi are offered as agents, set in `agents.ts`.

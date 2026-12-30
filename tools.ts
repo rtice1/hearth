@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { listAgents } from "./agents";
 import { settingsSchema, type Channel, type ChannelView, type Settings } from "./contract";
 import type { Store } from "./store";
 import type { createTasks } from "./tasks";
@@ -31,7 +32,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
   }
 
   async function agents() {
-    const providers = await bb.sdk.providers.list();
+    const providers = await listAgents(bb);
     return providers.map((p) => ({ id: p.id, name: p.displayName, permissionModes: p.capabilities.permissionModes }));
   }
 

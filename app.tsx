@@ -607,6 +607,15 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   );
 }
 
+/** Counts what waits for the user, as the badges inside the page do. */
+function useWaitingBadge() {
+  const { channels } = useChannels("");
+  const { waiting } = useTasks("");
+  const blocked = channels?.filter((c) => !c.archived && (c.status === "needs-input" || c.status === "failed")).length ?? 0;
+  const count = waiting.length + blocked;
+  return count > 0 ? { count, label: `${count} waiting for you` } : null;
+}
+
 export default definePluginApp((app) => {
   app.slots.navPanel({
     id: PANEL,
@@ -614,5 +623,6 @@ export default definePluginApp((app) => {
     icon: "MessageSquare",
     path: PANEL,
     component: ChannelsPanel,
+    experimental_useBadge: useWaitingBadge,
   });
 });
