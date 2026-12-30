@@ -187,7 +187,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
 
   bb.agents.registerTool({
     name: "create_task",
-    description: "Start a piece of real work in its own chat. It reports back here when it finishes.",
+    description: "Start a piece of real work in its own chat. It reports back to its channel's chat when it finishes.",
     // Antigravity hides unmarked tools behind a search, and starting tasks must not depend on finding this one.
     experimental_alwaysListed: true,
     presentation: { label: { pending: "Starting task", completed: "Started task" } },
@@ -199,10 +199,28 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
     }),
     async execute({ title, instructions, done_when, channel }, { threadId }) {
       const target = targetOf(threadId, channel);
-      const { link, created } = await tasks.create(target, threadId, { title, instructions, doneWhen: done_when });
-      return created
-        ? `Started ${link.taskKey} in ${target.name}: ${link.title}. The result will arrive here.`
-        : `${link.taskKey} already exists for this exact request, so nothing new was started.`;
+      // The work belongs to its channel, so it reports to that chat. Only a channel without a chat leaves it here.
+      const chat = target.threadId !== threadId && (await status([target]))[0] !== "none" ? target.threadId : null;
+      const { link, created } = await tasks.create(target, chat ?? threadId, { title, instructions, doneWhen: done_when });
+      if (!created) return `${link.taskKey} already exists for this exact request, so nothing new was started.`;
+      const started = `Started ${link.taskKey} in ${target.name}: ${link.title}.`;
+      if (!chat) return `${started} The result will arrive here.`;
+      // The channel's agent has to know the work to talk about it. The task runs either way.
+      await bb.sdk.threads
+        .send({
+          threadId: chat,
+          mode: "queue-if-active",
+          input: [
+            {
+              type: "text",
+              visibility: "agent-only",
+              mentions: [],
+              text: `The user asked for this in Everything, and it is already running as task ${link.taskKey} of this channel. Its result will arrive here, and the user will talk about it here. Do not start it again and do not use tools. Reply with one or two short sentences to the user: what was started and what it will deliver.\n\nTask: ${title}\n\n${instructions}\n\nDone when: ${done_when}`,
+            },
+          ],
+        })
+        .catch((error) => bb.log.warn(`${target.name} was not told about ${link.taskKey}: ${error instanceof Error ? error.message : String(error)}`));
+      return `${started} The result and all further talk about it go to that channel, not here. Link for the user: [${target.name}](/threads/${chat})`;
     },
   });
 

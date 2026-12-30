@@ -129,10 +129,12 @@ const MIGRATIONS = [
   )`,
   // A fingerprint of what the current chat was told. It replaces the briefing number.
   `ALTER TABLE channels ADD COLUMN brief TEXT`,
+  // Where a chat went on after an update, for links to the old copy.
+  `CREATE TABLE chat_copies (old_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL)`,
 ];
 
 /** Raise this when a tool's own description or inputs change. Other changes to what a chat is told are noticed by themselves. */
-export const BRIEFING = 8;
+export const BRIEFING = 9;
 
 const LINK_COLUMNS = `id, request_key AS requestKey, channel_id AS channelId, origin_thread_id AS originThreadId,
   parent_id AS parentId, title, instructions, done_when AS doneWhen, task_id AS taskId, task_key AS taskKey, thread_id AS threadId,
@@ -453,6 +455,8 @@ export function openStore(storage: BbPluginApi["storage"]) {
     },
     allLinks: () => linksWhere("WHERE thread_id IS NOT NULL ORDER BY created_at"),
     /** The channel a chat belongs to, now or in the past. */
+    latestCopy: (threadId: string) =>
+      db.prepare<[string], string>("SELECT thread_id FROM chat_copies WHERE old_id = ?").pluck().get(threadId) ?? threadId,
     channelOfChat: (threadId: string) =>
       db.prepare<[string], string>("SELECT channel_id FROM channel_threads WHERE thread_id = ?").pluck().get(threadId),
     tasksProject: (id: string) =>
@@ -487,6 +491,8 @@ export function openStore(storage: BbPluginApi["storage"]) {
     }),
     /** The chat goes on in a full copy, so the copy takes its place and it does not become a past chat. */
     replaceChat: db.transaction((from: string, to: string) => {
+      db.prepare("UPDATE chat_copies SET thread_id = ? WHERE thread_id = ?").run(to, from);
+      db.prepare("INSERT INTO chat_copies (old_id, thread_id) VALUES (?, ?)").run(from, to);
       db.prepare("UPDATE channel_threads SET thread_id = ? WHERE thread_id = ?").run(to, from);
       db.prepare("UPDATE channels SET thread_id = ? WHERE thread_id = ?").run(to, from);
       db.prepare("UPDATE task_links SET origin_thread_id = ? WHERE origin_thread_id = ?").run(to, from);

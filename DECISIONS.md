@@ -130,7 +130,7 @@ Choices and findings that differ from PLAN.md.
 
 ## Conversations in Everything
 
-- The user can talk a topic through in Everything, as in Duet. Work that comes out of it becomes a task in the channel that fits, with what was settled in its instructions, and its result comes back to Everything. If no channel fits, Everything asks.
+- The user can talk a topic through in Everything, as in Duet. Work that comes out of it becomes a task in the channel that fits, with what was settled in its instructions, and is followed there (see "Tasks live in their channel"). If no channel fits, Everything asks.
 - Everything has no web or file tools, so it talks from what the model knows and offers a task to check anything that may be out of date.
 - `BRIEFING` is 7. `test/routing.json` has a conversation that turns into a task.
 
@@ -149,3 +149,11 @@ Choices and findings that differ from PLAN.md.
 - A chat waits while it or one of its tasks works, while it has a question open, and while there is unsent text on this device. It tries again after the next turn or the next time it is opened.
 - A finished task from before an update joins the new copy only when it works again. bb then tells the chat about it, which costs one short reply. bb has no quiet way to do this.
 - If an update fails, the chat stays as it was and a banner offers "Try again".
+
+## Tasks live in their channel
+
+- A task started in Everything reports to its channel's chat, not to Everything. That chat is told about it when it starts, says so in a line, and is where the user goes on about it. Everything answers with a link to the channel.
+- Telling the channel costs its agent one short turn per task. Without it the channel could not talk about the work before the result is in.
+- Everything still answers questions about progress. For changes to running work it points to the channel, and starts no second task.
+- If the channel has no chat, the result comes to Everything, so it is not lost. Tasks that already ran before this change also still report to Everything.
+- Links in old messages lead to the chat's current copy after an update.
