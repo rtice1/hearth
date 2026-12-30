@@ -2,7 +2,7 @@ import type { PluginAppBuilder } from "@get-bb/plugin-sdk/app";
 
 const PANEL = "channels";
 
-/** What the open Channels page shows, for commands that act on it. The page keeps it current. */
+/** What the open Hearth page shows, for commands that act on it. The page keeps it current. */
 export const page = {
   open: false,
   /** Null on a page about no channel, such as All tasks. */
@@ -18,7 +18,7 @@ export function registerCommands(app: PluginAppBuilder) {
   const add = (id: string, title: string, key: string, subPath: () => string | null, isAvailable?: () => boolean) =>
     app.commands.register({
       id,
-      title: `Channels: ${title}`,
+      title: `Hearth: ${title}`,
       defaultShortcut: { key, mod: true, alt: true },
       isAvailable,
       run({ navigate }: Context) {

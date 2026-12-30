@@ -135,7 +135,7 @@ function GroupHeader({ name, open, badge, onToggle, onAdd, refetch }: {
   );
 }
 
-/** Takes the place of bb's thread list while the Channels page is open. On phones bb shows it as a drawer. */
+/** Takes the place of bb's thread list while the Hearth page is open. On phones bb shows it as a drawer. */
 export function ChannelsSidebar({ subPath }: { subPath: string }) {
   const navigate = useBbNavigate();
   const { channels, error, refetch } = useChannels(subPath);

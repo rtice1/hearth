@@ -67,7 +67,7 @@ function Chat({ channel, openSettings }: { channel: ChannelView; openSettings: (
         {channel.outdated && channel.status !== "switching" && (
           <Bar>
             <p className="min-w-52 flex-1 text-muted-foreground">
-              This chat started before Channels was updated, so it may not know its newer abilities. Start a new chat to
+              This chat started before Hearth was updated, so it may not know its newer abilities. Start a new chat to
               brief it. A summary carries over.
             </p>
             <Button size="sm" variant="outline" className={TOUCH} disabled={pending} onClick={() => void run("refresh_chat")}>
@@ -739,7 +739,7 @@ export default definePluginApp((app) => {
   registerCommands(app);
   app.slots.navPanel({
     id: PANEL,
-    title: "Channels",
+    title: "Hearth",
     icon: "MessageSquare",
     path: PANEL,
     component: ChannelsPanel,

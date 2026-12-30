@@ -123,3 +123,7 @@ Choices and findings that differ from PLAN.md.
 - Importing a Claude Code chat gives a new channel the last 40,000 characters of what was said, without tool calls and their output. It is not the same session, and the original file is only read. Chats that bb or other programs ran are left out. The files are `~/.claude/projects/*/*.jsonl`, a format Anthropic does not promise to keep.
 - `@get-bb/plugin-sdk` moved to `dependencies`, because `code.ts` uses it at run time.
 - `BRIEFING` is 6.
+
+## Name
+
+- The app is called Hearth, like its theme, because it is now more than channels. The plugin id, package name (`bb-plugin-channels`), page address and theme id keep `channels`: bb stores all data under the id, so a new one would start empty. Older notes here say Channels.
