@@ -82,6 +82,9 @@ export function problemsIn(pull: PullDetails, seen: string[]) {
   return { failed: fresh ? failed : [], comments, keys: [...(fresh ? [checksKey] : []), ...comments.map((c) => c.id)] };
 }
 
+const plainly = (problem = "GitHub did not answer.") =>
+  /no git remotes|none of the git remotes/i.test(problem) ? "This project is not on GitHub, so there is nothing to open a pull request on." : `GitHub is not available: ${problem}`;
+
 export function createCode(bb: BbPluginApi, store: Store, tasks: ReturnType<typeof createTasks>, liveThreads: LiveThreads, settings: () => Promise<Proactive>) {
   const changed = () => bb.realtime.publish("changed", null);
   const call = <T>(pluginId: string, method: string, input: Record<string, unknown>, outputSchema: z.ZodType<T>) =>
@@ -110,7 +113,7 @@ export function createCode(bb: BbPluginApi, store: Store, tasks: ReturnType<type
       await call("bb--github-pr-status", "refresh", { environmentId: place.id }, z.unknown()).catch(() => {});
     }
     const found = (await call("bb--github-pr-status", "pullRequests", { keys: [place.id] }, pullRequests))[place.id];
-    return { pull: found?.pullRequest ?? null, note: found?.outcome === "unavailable" ? (found.message ?? "GitHub did not answer.") : null };
+    return { pull: found?.pullRequest ?? null, note: found?.outcome === "unavailable" ? plainly(found.message) : null };
   }
 
   function reviewOf(link: TaskLink, live: Awaited<ReturnType<LiveThreads>>): CodeView["review"] {

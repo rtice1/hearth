@@ -884,7 +884,7 @@ async function withCode() {
 test("tasks in a git project get their own worktree, and others do not", async () => {
   const t = await withCode();
   expect(t.task.code).toBe(true);
-  expect(t.spawn.mock.calls[1]![0].environment).toMatchObject({ type: "provider", environmentProviderId: "git-worktree" });
+  expect(t.spawn.mock.calls[1]![0].environment).toMatchObject({ type: "provider", environmentProviderId: "git-worktree", machine: { type: "existing", hostId: "host_1" } });
   expect(await t.code()).toMatchObject({ branch: "bb/fix", base: "main", pull: null, files: [{ path: "a.ts", patch: "@@ -1 +1 @@" }] });
   const plain = await withTask({ projectId: "proj_code" });
   expect((await plain.call("tasks", null)).tasks[0].code).toBe(false);

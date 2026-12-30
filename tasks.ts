@@ -36,11 +36,11 @@ export function environmentFor({ projectId, machineId }: Pick<Settings, "project
   return { type: "project-default" as const };
 }
 
-const worktreeFor = ({ machineId }: Pick<Settings, "machineId">) => ({
+const worktreeOn = (hostId: string) => ({
   type: "provider" as const,
   environmentProviderId: "git-worktree",
   inputs: { branch: { kind: "default" }, folders: [] },
-  ...(machineId ? { machine: { type: "existing" as const, hostId: machineId } } : {}),
+  machine: { type: "existing" as const, hostId },
 });
 
 export function taskState(
@@ -97,16 +97,16 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     return created.project.id;
   }
 
-  /** Git projects give every task its own copy, so tasks cannot trip over each other. */
-  async function isGitProject({ projectId, machineId }: Channel): Promise<boolean> {
-    if (projectId === PERSONAL_PROJECT) return false;
+  /** The machine a git project is on, or null for anything else. Git projects give every task its own copy, so tasks cannot trip over each other. */
+  async function gitHost({ projectId, machineId }: Channel): Promise<string | null> {
+    if (projectId === PERSONAL_PROJECT) return null;
     const project = await bb.sdk.projects.get({ projectId });
     const hostId = machineId ?? (project.sources.find((source) => source.isDefault) ?? project.sources[0])?.hostId;
-    if (!hostId) return false;
+    if (!hostId) return null;
     const found = await bb.sdk.projects.branches({ projectId, hostId }).catch((error) => {
       bb.log.debug(`${projectId} is not a git project: ${message(error)}`);
     });
-    return found?.checkout.kind === "branch" || found?.checkout.kind === "detached";
+    return found?.checkout.kind === "branch" || found?.checkout.kind === "detached" ? hostId : null;
   }
 
   /** A task made just before a crash, whose id was never saved. */
@@ -156,8 +156,8 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
       }
 
       if (!link.threadId) {
-        const worktree = await isGitProject(channel);
-        store.links.set(id, { worktree: worktree ? 1 : 0 });
+        const gitOn = await gitHost(channel);
+        store.links.set(id, { worktree: gitOn ? 1 : 0 });
         const threadId =
           (retrying ? await unsavedThread(link) : undefined) ??
           (
@@ -167,7 +167,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
               model,
               reasoningLevel,
               permissionMode,
-              environment: worktree ? worktreeFor(channel) : environmentFor(channel),
+              environment: gitOn ? worktreeOn(gitOn) : environmentFor(channel),
               parentThreadId: link.originThreadId,
               title: `${link.taskKey}: ${link.title}`,
               pluginMetadata: { role: "task", channelId: channel.id, taskLinkId: id },
