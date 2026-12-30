@@ -619,11 +619,15 @@ test("a due run starts one task, also when bb reports it twice or after a restar
   await t.plan(await t.create());
   expect(await Promise.all([t.due("run_1"), t.due("run_1")])).toEqual(["Started TRAVEL-1.", "This run was already handled."]);
   expect(await t.due("run_1")).toContain("already handled");
-  // The next one waits until the first is handed in, so they never pile up.
+  // The next one waits while the first is working, so they never pile up.
+  t.statuses.set("thr_2", "active");
   expect(await t.due("run_2")).toContain("still open");
   expect(t.tracker.size).toBe(1);
   await t.tool("finish_task", { summary: "Cheap" }, "thr_2");
   expect(await t.due("run_3")).toBe("Started TRAVEL-2.");
+  // A crashed one does not block the schedule.
+  t.statuses.set("thr_3", "error");
+  expect(await t.due("run_4")).toBe("Started TRAVEL-3.");
 });
 
 test("an agent's schedule stays off until the user switches it on", async () => {

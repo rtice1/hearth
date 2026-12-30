@@ -177,8 +177,16 @@ ${list("Scheduled today", today.map((s) => `- ${new Date(s.nextRunAt!).toTimeStr
     const channel = store.get(channelId)!;
     if (channel.archived) throw new Error(`${channel.name} is archived.`);
     if (!channel.threadId) throw new Error(`${channel.name} has no chat yet.`);
-    const { link, created } = await tasks.create(channel, channel.threadId, { title, instructions, doneWhen });
-    return created ? `Started ${link.taskKey}.` : null;
+    const again = () => tasks.create(channel, channel.threadId!, { title, instructions, doneWhen });
+    let { link, created } = await again();
+    if (!created) {
+      const last = (await tasks.view(channelId)).find((t) => t.id === link.id);
+      // One that crashed, stopped or was deleted would otherwise block every later run.
+      if (last?.state === "working" || last?.state === "needs-input") return null;
+      store.links.set(link.id, { requestKey: `finished:${link.id}` });
+      ({ link } = await again());
+    }
+    return `Started ${link.taskKey}.`;
   }
 
   /** Does the work of a claimed run. It is recorded as started first, so a crash never leads to a second start. */
