@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ActivityMotion } from "@/components/ui/activity-motion";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SettingsWithControl } from "@/components/ui/settings-section";
 import { cn } from "@/lib/utils";
@@ -44,6 +45,7 @@ export function IconButton({ icon, label, className, onClick, ...rest }: {
 }) {
   return (
     <Button
+      type="button"
       variant="ghost"
       size="icon"
       aria-label={label}
@@ -53,6 +55,36 @@ export function IconButton({ icon, label, className, onClick, ...rest }: {
     >
       <Icon name={icon} />
     </Button>
+  );
+}
+
+/** A one-line name box. Escape or an empty name cancels. */
+export function NameForm({ label, initial = "", onDone }: { label: string; initial?: string; onDone: (name: string | null) => void }) {
+  const [name, setName] = useState(initial);
+  return (
+    <form
+      className="flex min-w-0 flex-1 items-center gap-1"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onDone(name.trim() || null);
+      }}
+      onKeyDown={(event) => event.key === "Escape" && onDone(null)}
+    >
+      <Input
+        autoFocus
+        aria-label={label}
+        placeholder={label}
+        className={cn("h-8 min-w-0 flex-1", TOUCH)}
+        value={name}
+        maxLength={60}
+        onChange={(event) => setName(event.target.value)}
+        onFocus={(event) => event.target.select()}
+      />
+      <Button type="submit" variant="ghost" size="icon" aria-label="Save" className="size-7 shrink-0 max-md:pointer-coarse:size-11">
+        <Icon name="Check" />
+      </Button>
+      <IconButton icon="X" label="Cancel" onClick={() => onDone(null)} />
+    </form>
   );
 }
 
