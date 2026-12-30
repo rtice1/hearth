@@ -258,6 +258,15 @@ ${list("Scheduled today", today.map((s) => `- ${new Date(s.nextRunAt!).toTimeStr
     await bb.storage.kv.delete(MUTED);
   }
 
+  /** A chat's copy keeps its alert level, also the one to go back to after quiet hours. */
+  const moveAlerts = (from: string, to: string) =>
+    inOrder(async () => {
+      const own = (await alerts("list", { threadIds: [from] }, z.object({ threads: z.record(z.string(), z.object({ own: level })) }))).threads[from]?.own;
+      if (own && own !== "inherit") await alerts("set", { threadId: to, level: own }, z.unknown());
+      const { [from]: before, ...rest } = z.record(z.string(), level).catch({}).parse((await bb.storage.kv.get(MUTED)) ?? {});
+      if (before) await bb.storage.kv.set(MUTED, { ...rest, [to]: before });
+    });
+
   function tick() {
     return inOrder(async () => {
       const now = await settings();
@@ -300,6 +309,7 @@ ${list("Scheduled today", today.map((s) => `- ${new Date(s.nextRunAt!).toTimeStr
 
   return {
     due,
+    moveAlerts,
     view,
     settings,
     setSettings,

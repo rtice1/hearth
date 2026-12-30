@@ -21,11 +21,14 @@ const item = { id: "f1", taskId: "k1", channelId: "c1", hostId: "h1", path: "/wo
 const finding = (title: string, priority: string) => ({ id: title, title, priority, detail: "Why", file: "a.ts", line: 1, sent: false });
 let coding = false;
 let helping = false;
+/** Set when Packing's chat is outdated: what its update answers. */
+let stale: (() => unknown) | null = null;
 const actions: unknown[] = [];
 const render = (subPath: string, save?: (input: any) => unknown, component = app.navPanels[0]!.component) =>
   renderSlot({ ...app.navPanels[0]!, component }, { subPath }, {
     rpc: {
-      list: () => ({ channels: [everything, channel, packing] }),
+      list: () => ({ channels: [everything, channel, stale ? { ...packing, outdated: true } : packing] }),
+      refresh_chat: () => stale!(),
       set_group: (input: unknown) => (actions.push(input), null),
       rename_group: (input: unknown) => (actions.push(input), null),
       summary_settings: () => ({ model: { providerId: "claude-code", model: "sonnet" }, error: "Out of credit" }),
@@ -104,6 +107,25 @@ test("a change that needs a new chat is confirmed before it is sent", async () =
   await page.findByRole("button", { name: "Start new chat" });
   expect(calls).toEqual([false, true]);
   page.lifecycle.unmount();
+});
+
+test("an outdated chat updates itself when opened, and says so only while it runs or fails", async () => {
+  stale = () => new Promise(() => {});
+  const waiting = render("c2");
+  await waiting.findByText("Updating this chat");
+  waiting.lifecycle.unmount();
+
+  const answers = [() => Promise.reject(new Error("No room")), () => ({ updated: false })];
+  stale = () => answers.shift()!();
+  const page = render("c2");
+  await page.findByText(/could not be updated.*No room/);
+  fireEvent.click(page.getByRole("button", { name: "Try again" }));
+  // Busy after all, so the chat is simply there.
+  await waitFor(() => expect(answers).toEqual([]));
+  await waitFor(() => expect(page.queryByText("Updating this chat")).toBeNull());
+  expect(page.queryByRole("alert")).toBeNull();
+  page.lifecycle.unmount();
+  stale = null;
 });
 
 test("an unknown address opens Everything", async () => {

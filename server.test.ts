@@ -70,6 +70,8 @@ async function setup() {
     statuses.set(thread.id, "idle");
     return thread;
   });
+  const fork = vi.fn((args: any) => spawn(args));
+  const stop = vi.fn(async (_args: any): Promise<any> => ({}));
   const update = vi.fn(async (_args: any) => makeThreadResponse());
   const retry = vi.fn(async (_args: any): Promise<any> => ({}));
   const send = vi.fn(async ({ threadId }: any): Promise<any> => {
@@ -86,7 +88,8 @@ async function setup() {
         spawn,
         update,
         send,
-        stop: async () => ({}),
+        stop,
+        fork,
         archive,
         markRead,
         get: async ({ threadId }: any) => ({ id: threadId, environmentId: "env_1" }),
@@ -178,7 +181,7 @@ async function setup() {
   const greet = (threadId: string) =>
     harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: threadId }), lastAssistantText: "Ready" });
   const rows = (threadId: string, all: any[]) => chats.set(threadId, all);
-  return { git, disk, found, rows, talk, greet, markRead, summarize, archive, retry, tasks, tracker, callRpc, tool, startEverything, harness, statuses, spawn, update, send, call, channels, find, create, instructions };
+  return { git, disk, found, rows, talk, greet, markRead, summarize, archive, retry, tasks, tracker, callRpc, tool, startEverything, harness, statuses, spawn, fork, stop, update, send, call, channels, find, create, instructions };
 }
 
 test("starts with one Everything, which cannot be archived", async () => {
@@ -519,8 +522,68 @@ test("open tasks report to a channel's new chat after a handover", async () => {
   const t = await setup();
   const id = await t.create();
   await t.tool("create_task", job, "thr_1");
-  await t.call("refresh_chat", { id });
+  await t.call("save", { id, settings, newChat: true });
   await vi.waitFor(() => expect(t.update).toHaveBeenCalledWith({ threadId: "thr_2", parentThreadId: "thr_3" }));
+});
+
+test("a chat that was told something else is updated in a full copy, which takes its place", async () => {
+  const t = await setup();
+  const id = await t.create();
+  await t.tool("create_task", job, "thr_1");
+  expect((await t.find(id)).outdated).toBe(false);
+  await t.call("add_memory", { id: "everything", text: "Prefers trains" });
+  expect((await t.find(id)).outdated).toBe(true);
+
+  // The running task still has to report to this chat.
+  t.statuses.set("thr_2", "active");
+  expect(await t.call("refresh_chat", { id })).toEqual({ updated: false });
+  t.statuses.set("thr_2", "idle");
+  t.statuses.set("thr_1", "active");
+  expect(await t.call("refresh_chat", { id })).toEqual({ updated: false });
+  expect(t.fork).not.toHaveBeenCalled();
+
+  t.statuses.set("thr_1", "idle");
+  expect(await Promise.all([t.call("refresh_chat", { id }), t.call("refresh_chat", { id })])).toEqual([{ updated: true }, { updated: true }]);
+  expect(t.fork).toHaveBeenCalledOnce();
+  expect(t.fork.mock.calls[0]![0]).toMatchObject({ sourceThreadId: "thr_1", pluginMetadata: { channelId: id } });
+  expect(JSON.stringify(t.fork.mock.calls[0]![0].agentContextSeed)).toContain("Prefers trains");
+  expect(await t.find(id)).toMatchObject({ threadId: "thr_3", outdated: false, pastChats: [] });
+  // Archiving it would archive its tasks too.
+  expect(t.archive).not.toHaveBeenCalled();
+  expect(t.update.mock.calls).toEqual([[{ threadId: "thr_1", visibility: "hidden" }]]);
+
+  // The task joins the copy when it works again, because telling bb earlier would cost the chat a turn.
+  await t.harness.behavior.emitThreadEvent("thread.active", { thread: makeThreadResponse({ id: "thr_2", parentThreadId: "thr_1" }) } as any);
+  await vi.waitFor(() =>
+    expect(t.update.mock.calls.slice(1)).toEqual([
+      [{ threadId: "thr_2", parentThreadId: "thr_3", parentNotifications: "off" }],
+      [{ threadId: "thr_2", parentNotifications: "auto" }],
+    ]),
+  );
+});
+
+test("a Pi chat is updated in place, and a failed update leaves the chat as it was", async () => {
+  const t = await setup();
+  const pi = await t.create({ providerId: "pi", permissionMode: "full" });
+  const claude = await t.create({ name: "Work" });
+  await t.call("add_memory", { id: "everything", text: "Prefers trains" });
+  await t.call("refresh_chat", { id: pi });
+  expect(t.stop).toHaveBeenCalledWith({ threadId: "thr_1" });
+  expect(await t.find(pi)).toMatchObject({ threadId: "thr_1", outdated: false });
+
+  t.fork.mockRejectedValueOnce(new Error("No room"));
+  await expect(t.call("refresh_chat", { id: claude })).rejects.toThrow("No room");
+  expect(await t.find(claude)).toMatchObject({ threadId: "thr_2", outdated: true });
+  expect(await t.call("refresh_chat", { id: claude })).toEqual({ updated: true });
+});
+
+test("a chat's own note does not make it outdated, but it does so for the others", async () => {
+  const t = await setup();
+  const main = await t.startEverything();
+  const id = await t.create();
+  await t.tool("remember", { note: "Prefers trains" }, main);
+  expect((await t.find("everything")).outdated).toBe(false);
+  expect((await t.find(id)).outdated).toBe(true);
 });
 
 test("task state comes from the tracker and the live chat together", () => {

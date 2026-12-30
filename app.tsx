@@ -3,6 +3,7 @@ import {
   definePluginApp,
   useBbNavigate,
   useRpc,
+  useSidebarThreadDraft,
 } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
 import {
@@ -37,16 +38,40 @@ const PERMISSIONS = {
   full: "Full access, never ask",
 };
 
+// An updated chat is a copy, so bb puts "Forked from" and a link to the old copy above the message box.
+// Hide it, and the card around it if nothing else is in there. If bb renames these, the line just shows again.
+const UPDATED = "[&_[title^='Forked_from']]:hidden [&_section:has(>div:first-child>div:only-child_[title^='Forked_from']):not(:has(>div+div>*))]:hidden";
+
 function Chat({ channel, openSettings }: { channel: ChannelView; openSettings: () => void }) {
   const rpc = useRpc<typeof rpcContract>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const run = async (method: "start_chat" | "refresh_chat") => {
+  const { hasUnsubmittedDraft } = useSidebarThreadDraft(channel.threadId ?? "");
+  const [waits, setWaits] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+
+  const resting = channel.status === "idle" || channel.status === "unread";
+  // Unsent text stays with the old copy of a chat, so never update under it.
+  const updating = channel.outdated && resting && !hasUnsubmittedDraft && !waits && failed === null;
+  useEffect(() => {
+    if (updating)
+      rpc.call("refresh_chat", { id: channel.id }).then(
+        ({ updated }) => setWaits(!updated),
+        (cause) => setFailed(messageOf(cause)),
+      );
+  }, [updating, rpc, channel.id]);
+  // Sending empties the message box before the message has arrived, so text also holds the update until the next turn.
+  useEffect(() => {
+    if (!resting) setWaits(false);
+    else if (hasUnsubmittedDraft) setWaits(true);
+  }, [resting, hasUnsubmittedDraft]);
+
+  const start = async () => {
     setPending(true);
     setError(null);
     try {
-      await rpc.call(method, { id: channel.id });
+      await rpc.call("start_chat", { id: channel.id });
     } catch (cause) {
       setError(messageOf(cause));
     } finally {
@@ -64,20 +89,24 @@ function Chat({ channel, openSettings }: { channel: ChannelView; openSettings: (
             </p>
           </Bar>
         )}
-        {channel.outdated && channel.status !== "switching" && (
+        {channel.outdated && failed !== null && (
           <Bar>
-            <p className="min-w-52 flex-1 text-muted-foreground">
-              This chat started before Hearth was updated, so it may not know its newer abilities. Start a new chat to
-              brief it. A summary carries over.
-            </p>
-            <Button size="sm" variant="outline" className={TOUCH} disabled={pending} onClick={() => void run("refresh_chat")}>
-              Start new chat
+            <Problem>{`This chat could not be updated, so it may not know Hearth's newer abilities or notes. ${failed}`}</Problem>
+            <Button size="sm" variant="outline" className={TOUCH} onClick={() => setFailed(null)}>
+              Try again
             </Button>
-            {error && <Problem>{error}</Problem>}
           </Bar>
         )}
         {channel.error && <Bar><Problem>{channel.error}</Problem></Bar>}
-        <ChatView threadId={channel.threadId} />
+        {updating ? (
+          <p role="status" className="m-auto p-4 text-sm text-muted-foreground">
+            Updating this chat
+          </p>
+        ) : (
+          <div className={`contents ${UPDATED}`}>
+            <ChatView threadId={channel.threadId} />
+          </div>
+        )}
       </>
     );
 
@@ -85,7 +114,7 @@ function Chat({ channel, openSettings }: { channel: ChannelView; openSettings: (
     <div className="m-auto flex max-w-sm flex-col items-center gap-3 p-4 text-center">
       {(error ?? channel.error) && <Problem>{error ?? channel.error}</Problem>}
       {channel.providerId ? (
-        <Button className={TOUCH} disabled={pending || channel.status === "switching"} onClick={() => void run("start_chat")}>
+        <Button className={TOUCH} disabled={pending || channel.status === "switching"} onClick={() => void start()}>
           {pending || channel.status === "switching" ? "Starting" : "Start chat"}
         </Button>
       ) : (

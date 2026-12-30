@@ -354,6 +354,17 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     }
   }
 
+  /** In bb a task still belongs to the old copy of its chat. Give it to the current one before its next result is due. */
+  async function rejoin(thread: { id: string; parentThreadId: string | null }) {
+    const link = store.links.byThread(thread.id);
+    if (!link?.ready || thread.parentThreadId === link.originThreadId) return;
+    // With its notifications off for the move, bb does not tell the old copy, which would answer.
+    await bb.sdk.threads
+      .update({ threadId: thread.id, parentThreadId: link.originThreadId, parentNotifications: "off" })
+      .then(() => bb.sdk.threads.update({ threadId: thread.id, parentNotifications: "auto" }))
+      .catch((error) => bb.log.warn(`${link.taskKey} cannot report to its chat: ${message(error)}`));
+  }
+
   // A restart can interrupt create_task. Finish what already has a thread, and never start new work unasked.
   bb.background.service("repair-tasks", {
     async start(signal) {
@@ -373,5 +384,5 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     },
   });
 
-  return { create, help, finish, view, details, act, say, moveOrigin };
+  return { create, help, finish, view, details, act, say, moveOrigin, rejoin };
 }

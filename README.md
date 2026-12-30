@@ -45,7 +45,7 @@ To update:
 bb plugin update channels
 ```
 
-If a chat then offers **Start new chat**, press it. That is how its agent learns about new abilities. A summary carries over.
+Chats pick up new abilities by themselves the next time you open them, and keep their messages. A chat that is working is updated later.
 
 To remove it, run `bb plugin remove channels`. This deletes your channels, schedules, notes and other Hearth settings.
 
