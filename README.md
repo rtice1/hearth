@@ -119,7 +119,7 @@ bb then runs Channels from this folder. If you already installed it from GitHub,
 | `npm run typecheck` | Checks the types |
 | `bb plugin doctor .` | Checks the packaging |
 
-After a bb upgrade, run `node scripts/bb-classes.mjs` and rebuild. This keeps bb's own chat styles working inside Channels.
+After a bb upgrade, run `node scripts/bb-classes.mjs` and rebuild. It reads the `bb-app` npm package, so that must be installed globally at the same version. This keeps bb's own chat styles working inside Channels.
 
 - `server.ts` is the backend and `app.tsx` the interface. `contract.ts` holds the types they share.
 - [DECISIONS.md](DECISIONS.md) records why things work the way they do.
