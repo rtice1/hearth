@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { listAgents } from "./agents";
 import { PERSONAL_PROJECT, settingsSchema } from "./contract";
 import type { Store } from "./store";
 import { environmentFor } from "./tasks";
@@ -38,7 +39,7 @@ export function createSummaries(
   async function setModel(choice: { providerId: string; model: string } | null) {
     if (!choice) await bb.storage.kv.delete(KEY);
     else {
-      const provider = (await bb.sdk.providers.list()).find((p) => p.id === choice.providerId);
+      const provider = (await listAgents(bb)).find((p) => p.id === choice.providerId);
       const model = (await bb.sdk.providers.models({ providerId: choice.providerId })).models.find((m) => m.model === choice.model);
       // bb lists modes from most to least careful.
       const permissionMode = provider?.capabilities.permissionModes[0];

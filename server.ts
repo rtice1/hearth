@@ -1,4 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { listAgents } from "./agents";
 import { PERSONAL_PROJECT, rpcContract, type Channel, type ChannelView, type Settings } from "./contract";
 import { openStore } from "./store";
 import { createSummaries } from "./summaries";
@@ -147,7 +148,7 @@ export default function plugin(bb: BbPluginApi) {
   }
 
   async function checkAgent({ providerId, permissionMode, machineId }: Settings) {
-    const providers = await bb.sdk.providers.list(machineId ? { hostId: machineId } : {});
+    const providers = await listAgents(bb, machineId);
     const provider = providers.find((each) => each.id === providerId);
     if (!provider) throw new Error("That agent is not available in bb.");
     if (!provider.capabilities.permissionModes.includes(permissionMode))
@@ -231,7 +232,7 @@ export default function plugin(bb: BbPluginApi) {
 
     async options({ machineId }) {
       const [providers, projects, machines] = await Promise.all([
-        bb.sdk.providers.list(machineId ? { hostId: machineId } : {}),
+        listAgents(bb, machineId),
         bb.sdk.projects.list(),
         bb.sdk.hosts.list(),
       ]);

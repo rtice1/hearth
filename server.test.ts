@@ -93,6 +93,7 @@ async function setup() {
       providers: {
         list: async () => [
           { id: "claude-code", displayName: "Claude", capabilities: { permissionModes: ["accept-edits", "auto", "full"] } },
+          { id: "codex", displayName: "Codex", capabilities: { permissionModes: ["full"] } },
           { id: "pi", displayName: "Pi", capabilities: { permissionModes: ["full"] } },
         ],
         models: async ({ providerId }: any) => ({
@@ -233,6 +234,16 @@ test("a working chat is not replaced", async () => {
   const id = await t.create();
   t.statuses.set("thr_1", "active");
   await expect(t.call("save", { id, settings, newChat: true })).rejects.toThrow("still working");
+});
+
+test("only the agents set up here can be used", async () => {
+  const t = await setup();
+  await t.create({ providerId: "codex", permissionMode: "full" }).catch(() => {});
+  expect(await t.channels()).toHaveLength(1);
+  const main = await t.startEverything();
+  const about = await t.tool("list_channels", {}, main);
+  expect(about).toContain("Pi");
+  expect(about).not.toContain("Codex");
 });
 
 test("an unsupported permission mode is refused", async () => {

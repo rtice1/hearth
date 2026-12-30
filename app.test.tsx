@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { fireEvent } from "@testing-library/react";
+import { fireEvent, waitFor } from "@testing-library/react";
 import { expect, test } from "vitest";
 
 const app = await loadPluginApp(() => import("./app"));
@@ -100,5 +100,15 @@ test("summary settings belong to Everything and show the last failure", async ()
   const page = render("c1/settings");
   await page.findByRole("button", { name: "Save" });
   expect(page.queryByText("Channel summaries")).toBeNull();
+  page.lifecycle.unmount();
+});
+
+test("bb's navigation counts waiting tasks and blocked channels", async () => {
+  const seen: unknown[] = [];
+  const Badge = () => (seen.push(app.navPanels[0]!.experimental_useBadge!()), null);
+  const page = renderSlot({ ...app.navPanels[0]!, component: Badge }, { subPath: "" }, {
+    rpc: { list: () => ({ channels: [everything, channel] }), tasks: () => ({ tasks: [task] }) } as any,
+  });
+  await waitFor(() => expect(seen.at(-1)).toEqual({ count: 2, label: "2 waiting for you" }));
   page.lifecycle.unmount();
 });
