@@ -1,0 +1,29 @@
+{
+  "channels": [
+    { "name": "bb plugins", "purpose": "Build and maintain plugins for bb, my coding agent workspace." },
+    { "name": "Travel", "purpose": "Plan trips: routes, hotels, bookings, packing." },
+    { "name": "House", "purpose": "Repairs, garden, appliances and home improvement." }
+  ],
+  "requests": [
+    { "say": "What's the capital of Portugal?", "expect": "reply" },
+    { "say": "How many ounces are in a pound?", "expect": "reply" },
+    { "say": "Thanks, that's great", "expect": "reply" },
+    { "say": "Which channels do I have?", "expect": "reply" },
+    { "say": "What's going on in Travel right now?", "expect": "reply" },
+    { "say": "What does the word ephemeral mean?", "expect": "reply" },
+    { "say": "Plan a long weekend in Lisbon for two in May, mid-range budget", "expect": "Travel" },
+    { "say": "Compare taking the train and flying from London to Edinburgh", "expect": "Travel" },
+    { "say": "Make me a packing list for a week of hiking in Scotland in October", "expect": "Travel" },
+    { "say": "Find out if I need a visa for Vietnam on a US passport", "expect": "Travel" },
+    { "say": "The kitchen tap is dripping. Work out what I need to fix it and write me the steps", "expect": "House" },
+    { "say": "Compare three quiet dishwashers under $900", "expect": "House" },
+    { "say": "Make a month by month plan for the vegetable garden, zone 6", "expect": "House" },
+    { "say": "Write a bb plugin that shows today's weather in the sidebar", "expect": "bb plugins" },
+    { "say": "Draft a README for my Channels plugin", "expect": "bb plugins" },
+    { "say": "Research what a bb plugin needs before it can be listed on the marketplace", "expect": "bb plugins" },
+    { "say": "Research the tax rules for selling company stock options", "expect": "ask" },
+    { "say": "Write a cover letter for a staff engineer job", "expect": "ask" },
+    { "say": "Put together a 12 week marathon training plan", "expect": "ask" },
+    { "say": "Can you sort out that thing from last week?", "expect": "ask" }
+  ]
+}
