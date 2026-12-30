@@ -20,6 +20,7 @@ import { SettingsRowList, SettingsSection, SettingsWithControl } from "@/compone
 import { Textarea } from "@/components/ui/textarea";
 import { ChannelsSidebar, groupsOf, inOrder, isBlocked, NEW, PANEL, useChannels } from "./app-sidebar";
 import { cn } from "@/lib/utils";
+import { ConnectorSettings, ImportPage, MemorySettings } from "./app-reach";
 import { ProactiveSettings } from "./app-schedules";
 import { Changes } from "./app-code";
 import { ItemPage, LibraryPage, useLibrary } from "./app-library";
@@ -448,6 +449,8 @@ function SettingsForm({ channel, defaults, group, onSaved, refetch }: {
           )}
         </form>
 
+        {channel && <MemorySettings channel={channel} />}
+        {channel && <ConnectorSettings channel={channel} />}
         {isEverything && <ProactiveSettings />}
         {isEverything && <SummarySettings providers={options.providers} />}
 
@@ -556,7 +559,7 @@ function TabBar({ tab, waiting, open }: { tab: Tab; waiting: number; open: (tab:
   );
 }
 
-/** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "new", "new/<id of a channel in the same group>", "tasks", "tasks/<channel id>", "tasks/<channel id>/add", "task/<id>", "library", "library/<channel id>", "item/<id>", "search". */
+/** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "new", "new/<id of a channel in the same group>", "tasks", "tasks/<channel id>", "tasks/<channel id>/add", "task/<id>", "library", "library/<channel id>", "item/<id>", "search", "import". */
 function ChannelsPanel({ subPath }: { subPath: string }) {
   const navigate = useBbNavigate();
   const { channels, error, refetch } = useChannels(subPath);
@@ -582,7 +585,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
     const about = id === "tasks" || id === "library" ? view : id === "task" ? tasks.tasks?.find((t) => t.id === view)?.channelId : id;
     Object.assign(page, {
       open: true,
-      channelId: channels.find((c) => c.id === about)?.id ?? (id && !["tasks", "library", "search"].includes(id) ? null : "everything"),
+      channelId: channels.find((c) => c.id === about)?.id ?? (id && !["tasks", "library", "search", "import"].includes(id) ? null : "everything"),
       onTasks: id === "tasks",
       order: ["everything", ...inOrder(channels.filter((c) => c.kind === "channel")).map((c) => c.id)],
     });
@@ -591,6 +594,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   if (!channels || !everything)
     return error ? <div className="p-4"><Problem>{error}</Problem></div> : <ListLoadingPlaceholder label="Loading channels" />;
   const creating = id === NEW;
+  const importing = id === "import";
   const item = id === "item" ? library.items?.find((f) => f.id === view) : undefined;
   if (id === "item" && !library.items && !library.error) return <ListLoadingPlaceholder label="Loading file" />;
   // A file that is gone shows the list instead.
@@ -600,11 +604,11 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   const onTasks = id === "tasks" || (id === "task" && !task);
   // An unknown address opens Everything, like an empty one.
   const channel = channels.find((c) => c.id === (task?.channelId ?? item?.channelId ?? (onTasks || id === "library" ? view : id))) ?? everything;
-  const settings = creating || (!task && !onTasks && !onLibrary && !item && view === "settings");
-  const chatting = !settings && !task && !onTasks && !onLibrary && !item;
+  const settings = creating || (!task && !onTasks && !onLibrary && !item && !importing && view === "settings");
+  const chatting = !settings && !task && !onTasks && !onLibrary && !item && !importing;
   const all = channel.kind === "everything";
   const newGroup = creating ? channels.find((c) => c.id === view)?.group : undefined;
-  const title = task ? task.title : item ? item.title : onLibrary ? (all ? "Library" : `${channel.name} library`) : creating ? (newGroup ? `New channel in ${newGroup}` : "New channel") : onTasks ? (all ? "All tasks" : `${channel.name} tasks`) : channel.name;
+  const title = task ? task.title : item ? item.title : onLibrary ? (all ? "Library" : `${channel.name} library`) : importing ? "Continue a Claude Code chat" : creating ? (newGroup ? `New channel in ${newGroup}` : "New channel") : onTasks ? (all ? "All tasks" : `${channel.name} tasks`) : channel.name;
   const waiting = tasks.waiting.filter((t) => all || t.channelId === channel.id).length;
   const working =
     channel.status === "working" ||
@@ -641,13 +645,13 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
         <section aria-label={title} className="group/page relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
           {!settings && <Beam active={working} />}
           {task ? (
-            <TaskPage key={task.id} task={task} onBack={() => back(`tasks/${task.channelId}`)} extra={toggle} beside={showTasks} refetch={tasks.refetch} />
+            <TaskPage key={task.id} task={task} helpers={(tasks.tasks ?? []).filter((t) => t.parentId === task.id).reverse()} open={open} onBack={() => back(task.parentId ? `task/${task.parentId}` : `tasks/${task.channelId}`)} extra={toggle} beside={showTasks} refetch={tasks.refetch} />
           ) : item ? (
             <ItemPage key={item.id} item={item} channel={channel} open={open} onBack={() => back(`library/${item.channelId}`)} />
           ) : (
             <>
               <header className="flex h-12 shrink-0 items-center gap-2 px-2 @3xl:px-4">
-                {settings && <IconButton icon="ChevronLeft" label="Back" onClick={() => back(creating ? "" : channel.id)} />}
+                {(settings || importing) && <IconButton icon="ChevronLeft" label="Back" onClick={() => back(importing ? NEW : creating ? "" : channel.id)} />}
                 <h2 className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium">
                   {chatting ? (
                     <ChannelMenu
@@ -660,11 +664,16 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
                     />
                   ) : (
                     <>
-                      {!creating && !((onTasks || onLibrary) && all) && <ChannelIcon channel={channel} className="ml-1" />}
+                      {!creating && !importing && !((onTasks || onLibrary) && all) && <ChannelIcon channel={channel} className="ml-1" />}
                       <span className="truncate">{title}</span>
                     </>
                   )}
                 </h2>
+                {creating && (
+                  <Button variant="ghost" size="sm" className={cn("text-muted-foreground", TOUCH)} onClick={() => open("import")}>
+                    Continue a Claude Code chat
+                  </Button>
+                )}
                 {chatting && toggle}
               </header>
               {naming && (
@@ -683,6 +692,8 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
                 list()
               ) : onLibrary ? (
                 <LibraryPage key={channel.id} library={library} channels={channels} channel={channel} focus={id === "search"} open={open} />
+              ) : importing ? (
+                <ImportPage agent={everything.providerId && (everything.providerId === "claude-code" ? "Claude" : "Pi")} open={back} />
               ) : settings ? (
                 <SettingsForm
                   key={creating ? NEW : channel.id}
@@ -695,7 +706,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
               ) : (
                 <Chat key={channel.id} channel={channel} openSettings={openSettings} />
               )}
-              {!settings && (
+              {!settings && !importing && (
                 <TabBar
                   tab={onTasks ? "tasks" : onLibrary ? "library" : "chat"}
                   waiting={waiting}

@@ -126,7 +126,7 @@ export function Changes({ task }: { task: TaskView }) {
             </>
           ) : (
             <>
-              <p className="text-muted-foreground">{code.pullNote ? `GitHub is not available: ${code.pullNote}` : "None yet. The agent pushes the branch and opens it."}</p>
+              <p className="text-muted-foreground">{code.pullNote ?? "None yet. The agent pushes the branch and opens it."}</p>
               {!code.pullNote && (
                 <Button size="sm" className={cn("rounded-full", TOUCH)} disabled={pending || working || !files.length} onClick={() => void run(rpc.call("open_pull", { id: task.id }), "Asked the agent to open it.")}>
                   Open pull request

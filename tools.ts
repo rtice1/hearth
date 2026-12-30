@@ -1,7 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { listAgents } from "./agents";
-import { groupName, settingsSchema, type Channel, type ChannelView, type Settings } from "./contract";
+import { groupName, memoryText, settingsSchema, type Channel, type ChannelView, type Settings } from "./contract";
 import type { Store } from "./store";
 import type { createSchedules } from "./schedules";
 import type { createCode } from "./code";
@@ -17,6 +17,7 @@ type Deps = {
   schedules: ReturnType<typeof createSchedules>;
   library: ReturnType<typeof createLibrary>;
   code: ReturnType<typeof createCode>;
+  remember(channelId: string, text: string): void;
   save(input: { id: string | null; settings: Settings; newChat: boolean; group?: string | null }): Promise<{ result: string; id: string | null }>;
   status(channels: Channel[]): Promise<ChannelView["status"][]>;
 };
@@ -24,7 +25,7 @@ type Deps = {
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const names = (items: { name: string }[]) => items.map((item) => item.name).join(", ") || "none";
 
-export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, schedules, library, code, status }: Deps) {
+export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, schedules, library, code, remember, status }: Deps) {
   /** The caller is found by its thread, because thread metadata can be forged. */
   function callerOf(threadId: string): Channel {
     const caller = store.list().find((channel) => channel.threadId === threadId);
@@ -256,6 +257,50 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
     }),
     async execute({ summary, decisions, files }, { threadId }) {
       return `${await tasks.finish(threadId, summary, decisions ?? [], files ?? [])} is ready for the user to review. Repeat the summary as your final message.`;
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "create_subtask",
+    description: "Give one part of this task to a helper that works at the same time, in the same folder. Its result arrives here.",
+    presentation: { label: { pending: "Starting helper", completed: "Started helper" } },
+    parameters: z.object({
+      title: z.string().trim().min(1).max(120),
+      instructions: z.string().trim().min(1).max(20000).describe("Everything the helper needs, with the files it may change. It cannot see this chat."),
+      done_when: z.string().trim().min(1).max(2000),
+    }),
+    async execute({ title, instructions, done_when }, { threadId }) {
+      const { link, created } = await tasks.help(threadId, { title, instructions, doneWhen: done_when });
+      return created ? `Started ${link.taskKey}: ${link.title}. Start the other parts, then end your turn. The result will arrive here.` : `${link.taskKey} already does exactly this.`;
+    },
+  });
+
+  /** The channel a chat or task keeps notes for. */
+  const notesOf = (threadId: string) => store.links.byThread(threadId)?.channelId ?? callerOf(threadId).id;
+
+  bb.agents.registerTool({
+    name: "remember",
+    description: "Save one lasting fact for later chats and tasks in this channel. In Everything it holds for every channel. The user can read and delete it.",
+    presentation: { label: { pending: "Saving a note", completed: "Saved a note" } },
+    parameters: z.object({ note: memoryText.describe("One fact, in one sentence") }),
+    async execute({ note }, { threadId }) {
+      remember(notesOf(threadId), note);
+      return "Saved.";
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "forget",
+    description: "Delete a saved note that is wrong or that the user wants gone.",
+    presentation: { label: { pending: "Removing a note", completed: "Removed a note" } },
+    parameters: z.object({ note: z.string().trim().min(1).describe("The note's text, or a part of it that only fits one") }),
+    async execute({ note }, { threadId }) {
+      const channelId = notesOf(threadId);
+      const found = store.memories.of(channelId).filter((m) => m.text.toLowerCase().includes(note.toLowerCase()));
+      if (found.length !== 1) throw new Error(found.length ? `That fits ${found.length} notes. Give more of it.` : "There is no such note here.");
+      store.memories.remove(channelId, found[0]!.id);
+      bb.realtime.publish("changed", null);
+      return "Removed.";
     },
   });
 

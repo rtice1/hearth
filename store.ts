@@ -113,13 +113,27 @@ const MIGRATIONS = [
     findings TEXT NOT NULL DEFAULT '[]',
     created_at INTEGER NOT NULL
   )`,
+  // The task that started this one as a helper.
+  `ALTER TABLE task_links ADD COLUMN parent_id TEXT`,
+  `CREATE TABLE memories (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL REFERENCES channels (id),
+    text TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE channel_connectors (
+    channel_id TEXT NOT NULL REFERENCES channels (id),
+    connection_id TEXT NOT NULL,
+    is_on INTEGER NOT NULL,
+    PRIMARY KEY (channel_id, connection_id)
+  )`,
 ];
 
 /** Raise this when instructions or tools change, so older chats offer a fresh start. */
-export const BRIEFING = 5;
+export const BRIEFING = 6;
 
 const LINK_COLUMNS = `id, request_key AS requestKey, channel_id AS channelId, origin_thread_id AS originThreadId,
-  title, instructions, done_when AS doneWhen, task_id AS taskId, task_key AS taskKey, thread_id AS threadId,
+  parent_id AS parentId, title, instructions, done_when AS doneWhen, task_id AS taskId, task_key AS taskKey, thread_id AS threadId,
   ready, summary, decisions, files, worktree, autofix, fix_tries AS fixTries, fix_seen AS fixSeen, fix_note AS fixNote, last_error AS lastError, created_at AS createdAt, closed_at IS NOT NULL AS closed`;
 const LINK_FIELDS = {
   requestKey: "request_key",
@@ -144,6 +158,8 @@ export type TaskLink = {
   requestKey: string;
   channelId: string;
   originThreadId: string;
+  /** The task this one helps, if any. */
+  parentId: string | null;
   title: string;
   instructions: string;
   doneWhen: string;
@@ -261,23 +277,25 @@ export function openStore(storage: BbPluginApi["storage"]) {
     byKey: (key: string) => linksWhere("WHERE request_key = ?", key)[0],
     byTask: (taskId: string) => linksWhere("WHERE task_id = ?", taskId)[0],
     byThread: (threadId: string) => linksWhere("WHERE thread_id = ?", threadId)[0],
+    helpersOf: (id: string) => linksWhere("WHERE parent_id = ? ORDER BY created_at", id),
     autofixing: () => linksWhere("WHERE autofix = 1 AND worktree = 1 AND thread_id IS NOT NULL AND closed_at IS NULL"),
     unready: () => linksWhere("WHERE ready = 0"),
     openFrom: (threadId: string) => linksWhere("WHERE origin_thread_id = ? AND closed_at IS NULL", threadId),
     /** Every open task, and the 20 closed most recently. */
     list: (channelId: string | null, also: string | null = null) =>
       linksWhere(
-        `WHERE coalesce(channel_id = ?, 1) AND (closed_at IS NULL OR id = ? OR id IN
-         (SELECT id FROM task_links WHERE closed_at IS NOT NULL ORDER BY closed_at DESC LIMIT 20))
+        `WHERE coalesce(channel_id = ?, 1) AND (closed_at IS NULL OR ? IN (id, parent_id) OR id IN
+         (SELECT id FROM task_links WHERE closed_at IS NOT NULL AND parent_id IS NULL ORDER BY closed_at DESC LIMIT 20)
+         OR parent_id IN (SELECT id FROM task_links WHERE closed_at IS NULL))
          ORDER BY created_at DESC`,
         channelId,
         also,
       ),
-    create: (link: Pick<TaskLink, "id" | "requestKey" | "channelId" | "originThreadId" | "title" | "instructions" | "doneWhen">) =>
+    create: (link: Pick<TaskLink, "id" | "requestKey" | "channelId" | "originThreadId" | "parentId" | "title" | "instructions" | "doneWhen">) =>
       db
         .prepare(
-          `INSERT INTO task_links (id, request_key, channel_id, origin_thread_id, title, instructions, done_when, created_at)
-           VALUES (@id, @requestKey, @channelId, @originThreadId, @title, @instructions, @doneWhen, @createdAt)`,
+          `INSERT INTO task_links (id, request_key, channel_id, origin_thread_id, parent_id, title, instructions, done_when, created_at)
+           VALUES (@id, @requestKey, @channelId, @originThreadId, @parentId, @title, @instructions, @doneWhen, @createdAt)`,
         )
         .run({ ...link, createdAt: Date.now() }),
     set(id: string, patch: Partial<Pick<TaskLink, keyof typeof LINK_FIELDS>>) {
@@ -375,6 +393,30 @@ export function openStore(storage: BbPluginApi["storage"]) {
     },
   };
 
+  const memories = {
+    /** Oldest first. */
+    of: (channelId: string) =>
+      db.prepare<[string], { id: string; text: string }>("SELECT id, text FROM memories WHERE channel_id = ? ORDER BY created_at, rowid").all(channelId),
+    add: (channelId: string, text: string) =>
+      db.prepare("INSERT INTO memories (id, channel_id, text, created_at) VALUES (?, ?, ?, ?)").run(randomUUID(), channelId, text, Date.now()),
+    remove: (channelId: string, id: string) => db.prepare("DELETE FROM memories WHERE channel_id = ? AND id = ?").run(channelId, id),
+  };
+
+  const connectors = {
+    /** Only the ones this channel decided about. */
+    of: (channelId: string) =>
+      new Map(
+        db
+          .prepare<[string], { id: string; on: number }>("SELECT connection_id AS id, is_on AS \"on\" FROM channel_connectors WHERE channel_id = ?")
+          .all(channelId)
+          .map(({ id, on }) => [id, on === 1]),
+      ),
+    set: (channelId: string, id: string, on: boolean) =>
+      db
+        .prepare("INSERT INTO channel_connectors (channel_id, connection_id, is_on) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET is_on = excluded.is_on")
+        .run(channelId, id, on ? 1 : 0),
+  };
+
   type Review = { id: string; linkId: string; threadId: string | null; state: "running" | "done"; findings: Finding[]; createdAt: number };
   const reviewWhere = (rest: string, value: string): Review | undefined => {
     const row = db
@@ -398,6 +440,8 @@ export function openStore(storage: BbPluginApi["storage"]) {
 
   return {
     links,
+    memories,
+    connectors,
     reviews,
     library,
     schedules,

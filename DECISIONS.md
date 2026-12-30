@@ -103,3 +103,14 @@ Choices and findings that differ from PLAN.md.
 - `experimental_FilePreview` is bb's own file preview. Passing no renderer makes it draw every type itself. If a bb update removes it, the file shows in a plain sandboxed frame.
 - Small page previews run without scripts. The full preview does run them, in bb's sandbox.
 - `BRIEFING` is 5.
+
+## Phase 10
+
+- A task can start up to 6 helpers, and helpers cannot start their own. They work at the same time in the task's own folder, so each is told which files are its own and only the task commits. bb tells the task when they finish.
+- A helper's result goes to its task, so it closes itself and never waits for review. Only a question from a helper counts as waiting for the user. Canceling a task cancels its helpers.
+- Notes are kept by Channels, because bb's memory plugin has no per-channel scope. Everything's notes reach every channel. At most 50 notes per channel, 500 characters each.
+- Connectors use bb's MCP gateway, which is an experiment and off by default. While it is off, settings say how to turn it on. The connections are shared in bb; a channel only keeps on or off and applies it to its chat, open tasks, helpers and reviews. One added from a channel is off everywhere else. Removing one, and servers that need client details, are done in bb.
+- The live browser preview is bb's own card in the chat, so Channels adds nothing. It needs bb's Browser Automation plugin. In tests bb's headless browser sometimes stopped during a run, also without Channels; the card then stays on "Connecting".
+- Importing a Claude Code chat gives a new channel the last 40,000 characters of what was said, without tool calls and their output. It is not the same session, and the original file is only read. Chats that bb or other programs ran are left out. The files are `~/.claude/projects/*/*.jsonl`, a format Anthropic does not promise to keep.
+- `@get-bb/plugin-sdk` moved to `dependencies`, because `code.ts` uses it at run time.
+- `BRIEFING` is 6.
