@@ -26,6 +26,8 @@ const channelSchema = settingsSchema.extend({
   permissionMode: settingsSchema.shape.permissionMode.nullable(),
   threadId: z.string().nullable(),
   archived: z.boolean(),
+  summary: z.string().nullable(),
+  summaryUpdatedAt: z.number().nullable(),
 });
 export type Channel = z.infer<typeof channelSchema>;
 
@@ -53,6 +55,7 @@ export type TaskView = z.infer<typeof taskViewSchema>;
 
 const option = z.object({ id: z.string(), name: z.string() });
 const idInput = z.object({ id: z.string() });
+const summaryChoice = z.object({ providerId: z.string(), model: z.string() }).nullable();
 
 export const rpcContract = defineRpcContract({
   list: { input: z.null(), output: z.object({ channels: z.array(channelViewSchema) }) },
@@ -80,6 +83,9 @@ export const rpcContract = defineRpcContract({
   refresh_chat: { input: idInput, output: z.null() },
   tasks: { input: z.null(), output: z.object({ tasks: z.array(taskViewSchema) }) },
   task_action: { input: idInput.extend({ action: z.enum(["done", "cancel", "retry"]) }), output: z.null() },
+  // Null turns channel summaries off.
+  summary_settings: { input: z.null(), output: z.object({ model: summaryChoice, error: z.string().nullable() }) },
+  set_summary_model: { input: z.object({ model: summaryChoice }), output: z.null() },
   move: { input: idInput.extend({ by: z.union([z.literal(-1), z.literal(1)]) }), output: z.null() },
   archive: { input: idInput.extend({ archived: z.boolean() }), output: z.null() },
 });

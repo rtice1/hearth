@@ -49,10 +49,14 @@ const MIGRATIONS = [
     created_at INTEGER NOT NULL,
     closed_at INTEGER
   )`,
+  `ALTER TABLE channels ADD COLUMN summary TEXT`,
+  `ALTER TABLE channels ADD COLUMN summary_updated_at INTEGER`,
+  `ALTER TABLE channels ADD COLUMN summary_tried_at INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE channels ADD COLUMN active_at INTEGER NOT NULL DEFAULT 0`,
 ];
 
 /** Raise this when instructions or tools change, so older chats offer a fresh start. */
-export const BRIEFING = 1;
+export const BRIEFING = 2;
 
 const LINK_COLUMNS = `id, request_key AS requestKey, channel_id AS channelId, origin_thread_id AS originThreadId,
   title, instructions, done_when AS doneWhen, task_id AS taskId, task_key AS taskKey, thread_id AS threadId,
@@ -89,7 +93,7 @@ export type TaskLink = {
 const COLUMNS = `id, kind, name, purpose, color, provider_id AS providerId, model,
   reasoning_level AS reasoningLevel, permission_mode AS permissionMode,
   bb_project_id AS projectId, machine_id AS machineId, thread_id AS threadId,
-  archived_at IS NOT NULL AS archived`;
+  archived_at IS NOT NULL AS archived, summary, summary_updated_at AS summaryUpdatedAt`;
 
 type Row = Omit<Channel, "archived"> & { archived: number };
 const toChannel = (row: Row): Channel => ({ ...row, archived: row.archived === 1 });
@@ -188,6 +192,21 @@ export function openStore(storage: BbPluginApi["storage"]) {
       update(id, s);
       db.prepare("UPDATE channels SET thread_id = ?, briefing = ? WHERE id = ?").run(threadId, BRIEFING, id);
     }),
+    /** Notes that a channel's current chat finished a turn. */
+    touch: (threadId: string) =>
+      db.prepare("UPDATE channels SET active_at = ? WHERE thread_id = ? AND kind = 'channel'").run(Date.now(), threadId),
+    /** Channels active since their last summary, which was started at or before `before`. */
+    staleSummaries: (before: number) =>
+      db
+        .prepare<[number], string>(
+          `SELECT id FROM channels WHERE thread_id IS NOT NULL AND archived_at IS NULL
+           AND active_at > summary_tried_at AND summary_tried_at <= ?`,
+        )
+        .pluck()
+        .all(before),
+    triedSummary: (id: string) => db.prepare("UPDATE channels SET summary_tried_at = ? WHERE id = ?").run(Date.now(), id),
+    setSummary: (id: string, summary: string) =>
+      db.prepare("UPDATE channels SET summary = ?, summary_updated_at = ? WHERE id = ?").run(summary, Date.now(), id),
     pastChats: (id: string) =>
       db
         .prepare<[string], { threadId: string; endedAt: number }>(

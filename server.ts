@@ -1,6 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { PERSONAL_PROJECT, rpcContract, type Channel, type ChannelView, type Settings } from "./contract";
 import { openStore } from "./store";
+import { createSummaries } from "./summaries";
 import { createTasks, environmentFor, TASK_INSTRUCTIONS } from "./tasks";
 import { registerChannelTools } from "./tools";
 
@@ -22,7 +23,8 @@ function instructionsFor(channel: Pick<Channel, "kind" | "name" | "purpose">): s
     return `${WORKSPACE}
 This chat is Everything. You are the user's main chat and coordinator: you route work to channels rather than doing it.
 ${TASK_RULE}
-Put each task in the channel whose purpose fits. If no channel fits, ask the user.
+Put each task in the channel whose purpose fits. If no channel fits, or you cannot tell what the user wants, ask one short question and start nothing.
+When asked what is going on, or about a channel's progress or results, call channel_status and answer from it.
 When asked for a new channel, call create_channel straight away. Write a one-sentence purpose from what the user said, and leave out the agent unless they named one. Ask first only if you cannot tell what the channel is about. Use update_channel to rename, repurpose, switch agent, archive or restore one.`;
   return `${WORKSPACE}
 This chat is the channel ${JSON.stringify(channel.name)}. Its purpose: ${channel.purpose || "not set yet"}. Keep work here about that purpose.
@@ -56,6 +58,8 @@ export default function plugin(bb: BbPluginApi) {
   const switching = new Map<string, Settings>();
   const errors = new Map<string, string>();
   const waiters = new Map<string, (text: string | null) => void>();
+  /** New chats whose "ready" line is still to come. It is not news, so it must not show as unread or notify. */
+  const greeting = new Set<string>();
   let disposed = false;
   const changed = () => bb.realtime.publish("changed", null);
 
@@ -73,33 +77,35 @@ export default function plugin(bb: BbPluginApi) {
       return { tools: ["finish_task"], skills: [], instructions: TASK_INSTRUCTIONS };
     const channel = store.get(String(pluginMetadata.channelId));
     if (!channel) return { tools: [], skills: [] };
-    const tools = channel.kind === "everything" ? ["list_channels", "create_task", "create_channel", "update_channel"] : ["list_channels", "create_task"];
+    const tools = channel.kind === "everything" ? ["list_channels", "channel_status", "create_task", "create_channel", "update_channel"] : ["list_channels", "create_task"];
     // A replacement thread starts before its settings are saved.
     const next = thread.id === channel.threadId ? undefined : switching.get(channel.id);
     return { tools, skills: [], instructions: instructionsFor({ ...channel, ...next }) };
   });
 
-  async function summarize(threadId: string): Promise<string | null> {
+  /** A chat's next reply, or null if it fails, asks something or takes too long. */
+  async function nextReply(threadId: string, ask?: () => Promise<unknown>): Promise<string | null> {
     let timer: NodeJS.Timeout | undefined;
     const reply = new Promise<string | null>((resolve) => {
       waiters.set(threadId, resolve);
       timer = setTimeout(() => resolve(null), SUMMARY_TIMEOUT_MS);
     });
     try {
-      await bb.sdk.threads.send({
-        threadId,
-        mode: "start",
-        input: [{ type: "text", text: SUMMARY_PROMPT, mentions: [] }],
-      });
+      await ask?.();
       return (await reply)?.trim() || null;
-    } catch (error) {
-      bb.log.warn(`No handoff summary for ${threadId}: ${message(error)}`);
-      return null;
     } finally {
       clearTimeout(timer);
       waiters.delete(threadId);
     }
   }
+
+  const summarize = (threadId: string) =>
+    nextReply(threadId, () =>
+      bb.sdk.threads.send({ threadId, mode: "start", input: [{ type: "text", text: SUMMARY_PROMPT, mentions: [] }] }),
+    ).catch((error) => {
+      bb.log.warn(`No handoff summary for ${threadId}: ${message(error)}`);
+      return null;
+    });
 
   /** Starts a chat for the channel. Nothing is saved unless the new thread exists. */
   async function startChat(channel: Channel, settings: Settings, summarizeOld: boolean) {
@@ -128,6 +134,7 @@ export default function plugin(bb: BbPluginApi) {
           },
         ],
       });
+      greeting.add(thread.id);
       store.setChat(channel.id, settings, thread.id, summary);
       if (channel.threadId) await tasks.moveOrigin(channel.threadId, thread.id);
     } catch (error) {
@@ -201,6 +208,7 @@ export default function plugin(bb: BbPluginApi) {
   }
 
   const tasks = createTasks(bb, store, liveThreads);
+  const summaries = createSummaries(bb, store, nextReply);
   registerChannelTools(bb, { store, save, tasks, status: async (channels) => {
     const live = await liveChats(channels);
     return channels.map((channel) => statusOf(channel, live.get(channel.threadId ?? "")));
@@ -275,6 +283,13 @@ export default function plugin(bb: BbPluginApi) {
       return null;
     },
 
+    summary_settings: () => summaries.settings(),
+
+    async set_summary_model({ model }) {
+      await summaries.setModel(model);
+      return null;
+    },
+
     move({ id, by }) {
       store.move(id, by);
       changed();
@@ -289,10 +304,14 @@ export default function plugin(bb: BbPluginApi) {
   });
 
   bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
-    waiters.get(thread.id)?.(lastAssistantText);
+    const waiter = waiters.get(thread.id);
+    if (waiter) waiter(lastAssistantText);
+    else if (greeting.delete(thread.id)) void bb.sdk.threads.markRead({ threadId: thread.id }).then(changed, () => {});
+    else store.touch(thread.id);
     changed();
   });
   bb.events.on("thread.failed", ({ thread }) => {
+    greeting.delete(thread.id);
     waiters.get(thread.id)?.(null);
     changed();
   });

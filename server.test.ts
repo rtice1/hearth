@@ -29,6 +29,9 @@ afterEach(async () => {
 async function setup() {
   let count = 0;
   const statuses = new Map<string, string>();
+  const chats = new Map<string, any[]>();
+  const markRead = vi.fn(async (_args: any): Promise<any> => ({}));
+  const archive = vi.fn(async (_args: any): Promise<any> => ({}));
   const metadata = new Map<string, any>();
   const tracker = new Map<string, any>();
   const projects: any[] = [];
@@ -75,6 +78,10 @@ async function setup() {
         update,
         send,
         stop: async () => ({}),
+        archive,
+        markRead,
+        timeline: async ({ threadId }: any) => ({ rows: chats.get(threadId) ?? [] }),
+        output: async ({ threadId }: any) => ({ output: chats.get(threadId)?.at(-1)?.text ?? null }),
         retry,
         getPluginMetadata: async ({ threadId }: any) => metadata.get(threadId),
         list: async ({ threadIds, parentThreadId }: any) =>
@@ -117,7 +124,32 @@ async function setup() {
     return (await find("everything")).threadId!;
   };
   const tasks = async () => (await call("tasks", null)).tasks;
-  return { retry, tasks, tracker, callRpc, tool, startEverything, harness, statuses, spawn, update, send, call, channels, find, create, instructions };
+    /** The user says something in a chat and it answers. */
+  const talk = async (threadId: string, ask: string, answer: string) => {
+    chats.set(threadId, [
+      ...(chats.get(threadId) ?? []),
+      { kind: "conversation", role: "user", initiator: "user", text: ask },
+      { kind: "conversation", role: "assistant", text: answer },
+    ]);
+    await harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: threadId }), lastAssistantText: answer });
+  };
+  /** Runs the summary schedule, with the hidden worker answering `reply`. */
+  const summarize = async (reply: string | null) => {
+    const run = harness.behavior.runSchedule("summarize-channels");
+    const from = spawn.mock.calls.length;
+    await vi.waitFor(() => expect(spawn.mock.calls.length).toBeGreaterThan(from), { timeout: 200 }).catch(() => {});
+    if (spawn.mock.calls.length > from) {
+      const thread = makeThreadResponse({ id: `thr_${count}` });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      if (reply === null) await harness.behavior.emitThreadEvent("thread.failed", { thread, error: "x" } as any);
+      else await harness.behavior.emitThreadEvent("thread.idle", { thread, lastAssistantText: reply });
+    }
+    await run;
+    return spawn.mock.calls.length - from;
+  };
+  const greet = (threadId: string) =>
+    harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: threadId }), lastAssistantText: "Ready" });
+  return { talk, greet, markRead, summarize, archive, retry, tasks, tracker, callRpc, tool, startEverything, harness, statuses, spawn, update, send, call, channels, find, create, instructions };
 }
 
 test("starts with one Everything, which cannot be archived", async () => {
@@ -398,4 +430,64 @@ test("task state comes from the tracker and the live chat together", () => {
   expect(state("done", thread("active"))).toBe("done");
   expect(taskState(link, null, thread("idle"))).toBe("canceled");
   expect(taskState({ taskId: "t", threadId: null }, { status: "todo" }, undefined)).toBe("failed");
+});
+
+test("a channel is summarized after activity, at most once an hour, by the chosen model", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const t = await setup();
+    const id = await t.create();
+    await t.greet("thr_1");
+    await t.talk("thr_1", "Book Rome?", "Rome in May");
+    expect(await t.summarize("no")).toBe(0);
+
+    await t.call("set_summary_model", { model: { providerId: "claude-code", model: "claude-code-default" } });
+    expect(await t.summarize("Rome trip planned")).toBe(1);
+    expect(t.spawn.mock.calls.at(-1)![0]).toMatchObject({ visibility: "hidden", permissionMode: "accept-edits", model: "claude-code-default" });
+    expect(t.spawn.mock.calls.at(-1)![0].prompt).toContain("User: Book Rome?");
+    expect(t.archive).toHaveBeenCalledWith({ threadId: "thr_2" });
+    expect(await t.find(id)).toMatchObject({ summary: "Rome trip planned" });
+
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    await t.talk("thr_1", "Hotel?", "Booked");
+    expect(await t.summarize("too soon")).toBe(0);
+    vi.setSystemTime(Date.now() + 60 * 60_000);
+    expect(await t.summarize(null)).toBe(1);
+    // A failure keeps the old summary and is not repeated without new activity.
+    expect(await t.find(id)).toMatchObject({ summary: "Rome trip planned" });
+    expect((await t.call("summary_settings", null)).error).toMatch(/did not answer/);
+    vi.setSystemTime(Date.now() + 2 * 60 * 60_000);
+    expect(await t.summarize("again")).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a chat the user has not used yet is not summarized", async () => {
+  const t = await setup();
+  await t.create();
+  await t.call("set_summary_model", { model: { providerId: "claude-code", model: "claude-code-default" } });
+  await t.greet("thr_1");
+  expect(await t.summarize("x")).toBe(0);
+  // Its first line is not news; later replies are.
+  expect(t.markRead).toHaveBeenCalledTimes(1);
+  await t.talk("thr_1", "Hi", "Hello");
+  expect(t.markRead).toHaveBeenCalledTimes(1);
+});
+
+test("only Everything can check a channel's status, and gets its last reply and results", async () => {
+  const t = await setup();
+  const main = await t.startEverything();
+  const id = await t.create();
+  const chat = (await t.find(id)).threadId!;
+  await t.talk(chat, "Rome?", "Rome in May");
+  await t.tool("create_task", { ...job, channel: "Travel" }, main);
+  await t.tool("finish_task", { summary: "Night train wins" }, "thr_3");
+  const overview = await t.tool("channel_status", {}, main);
+  expect(overview).toContain("review");
+  expect(overview).not.toContain("Rome in May");
+  const detail = await t.tool("channel_status", { channel: "travel" }, main);
+  expect(detail).toContain("Rome in May");
+  expect(detail).toContain("Night train wins");
+  expect(await t.tool("channel_status", {}, chat).catch((e) => String(e))).not.toContain("Night train");
 });
