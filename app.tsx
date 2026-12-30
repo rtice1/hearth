@@ -7,7 +7,9 @@ import {
   useRealtimeConnectionState,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
+import { TaskChat, TaskList, useTasks } from "./app-tasks";
 import type { ChannelView, rpcContract, Settings } from "./contract";
+import { BUTTON, FIELD, messageOf, PRIMARY, Problem } from "./ui";
 
 const PANEL = "channels";
 const NEW = "new";
@@ -26,14 +28,6 @@ const PERMISSIONS = {
   auto: "Auto",
   full: "Full access, never ask",
 };
-
-const BUTTON =
-  "min-h-11 cursor-pointer rounded-md border border-border px-4 text-sm hover:bg-surface-recessed disabled:cursor-default disabled:opacity-50";
-const PRIMARY = `${BUTTON} bg-primary text-primary-foreground hover:bg-primary/90`;
-// 16px text stops iOS from zooming in when a field gets focus.
-const FIELD = "min-h-11 w-full rounded-md border border-border bg-transparent px-3 py-2 text-base";
-
-const messageOf = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 
 function useChannels(subPath: string) {
   const rpc = useRpc<typeof rpcContract>();
@@ -54,16 +48,9 @@ function useChannels(subPath: string) {
   return { channels, error, refetch };
 }
 
-function Problem({ children }: { children: ReactNode }) {
-  return (
-    <p role="alert" className="text-sm text-destructive">
-      {children}
-    </p>
-  );
-}
-
-function ChannelList({ channels, selectedId, open }: {
+function ChannelList({ channels, waiting, selectedId, open }: {
   channels: ChannelView[];
+  waiting: number;
   selectedId: string;
   open: (subPath: string) => void;
 }) {
@@ -91,6 +78,15 @@ function ChannelList({ channels, selectedId, open }: {
   const archived = channels.filter((c) => c.archived);
   return (
     <>
+      <button
+        type="button"
+        aria-current={selectedId === "tasks" || selectedId === "task" ? "page" : undefined}
+        className="mb-2 flex min-h-11 w-full cursor-pointer items-center justify-between rounded-md px-3 py-2 text-left text-base hover:bg-surface-recessed aria-[current=page]:bg-surface-recessed"
+        onClick={() => open("tasks")}
+      >
+        Tasks
+        {waiting > 0 && <span className="text-xs font-medium text-destructive">{waiting} waiting for you</span>}
+      </button>
       <ul>{channels.filter((c) => !c.archived).map(row)}</ul>
       <button type="button" className={`${BUTTON} mt-2 w-full`} onClick={() => open(NEW)}>
         New channel
@@ -112,6 +108,18 @@ function Chat({ channel, openSettings }: { channel: ChannelView; openSettings: (
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const run = async (method: "start_chat" | "refresh_chat") => {
+    setPending(true);
+    setError(null);
+    try {
+      await rpc.call(method, { id: channel.id });
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setPending(false);
+    }
+  };
+
   if (channel.threadId && channel.status !== "none")
     return (
       <>
@@ -120,6 +128,18 @@ function Chat({ channel, openSettings }: { channel: ChannelView; openSettings: (
             Summarizing this chat and starting a new one. This can take a few minutes.
           </p>
         )}
+        {channel.outdated && channel.status !== "switching" && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-sm">
+            <p className="min-w-0 flex-1">
+              This chat started before Channels was updated, so it may not know its newer abilities. Start a new chat to
+              brief it. A summary carries over.
+            </p>
+            <button type="button" className={BUTTON} disabled={pending} onClick={() => void run("refresh_chat")}>
+              Start new chat
+            </button>
+            {error && <Problem>{error}</Problem>}
+          </div>
+        )}
         {channel.error && <div className="border-b border-border px-4 py-2"><Problem>{channel.error}</Problem></div>}
         <div className="min-h-0 flex-1">
           <ThreadChat key={channel.threadId} threadId={channel.threadId} />
@@ -127,22 +147,11 @@ function Chat({ channel, openSettings }: { channel: ChannelView; openSettings: (
       </>
     );
 
-  const start = async () => {
-    setPending(true);
-    setError(null);
-    try {
-      await rpc.call("start_chat", { id: channel.id });
-    } catch (cause) {
-      setError(messageOf(cause));
-    } finally {
-      setPending(false);
-    }
-  };
   return (
     <div className="m-auto flex max-w-sm flex-col items-center gap-3 p-4 text-center">
       {(error ?? channel.error) && <Problem>{error ?? channel.error}</Problem>}
       {channel.providerId ? (
-        <button type="button" className={PRIMARY} disabled={pending || channel.status === "switching"} onClick={start}>
+        <button type="button" className={PRIMARY} disabled={pending || channel.status === "switching"} onClick={() => void run("start_chat")}>
           {pending || channel.status === "switching" ? "Starting" : "Start chat"}
         </button>
       ) : (
@@ -411,11 +420,13 @@ function SettingsForm({ channel, onSaved, refetch }: {
   );
 }
 
-/** Routes: "" list, "new", "<channel id>" chat, "<channel id>/settings". */
+/** Routes: "" list, "new", "<channel id>" chat, "<channel id>/settings", "tasks", "task/<id>". */
 function ChannelsPanel({ subPath }: { subPath: string }) {
   const navigate = useBbNavigate();
   const { channels, error, refetch } = useChannels(subPath);
   const [id = "", view] = subPath.split("/");
+  const tasks = useTasks(subPath);
+  const task = id === "task" ? tasks.tasks?.find((t) => t.id === view) : undefined;
   const channel = channels?.find((c) => c.id === id);
   const creating = id === NEW;
   const settings = creating || view === "settings";
@@ -424,7 +435,9 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   const back = (to: string) => navigate.toPluginPanel(PANEL, { subPath: to, replace: true });
 
   if (!channels) return <div className="p-4 text-sm text-muted-foreground">{error ? <Problem>{error}</Problem> : "Loading"}</div>;
-  const detail = creating || channel !== undefined;
+  const onTasks = id === "tasks" || id === "task";
+  const detail = creating || onTasks || channel !== undefined;
+  const title = task ? `${task.key ?? "Task"}: ${task.title}` : onTasks ? "Tasks" : (channel?.name ?? "New channel");
   return (
     <div className="@container h-full min-h-0">
       <div className="flex h-full min-h-0">
@@ -433,19 +446,19 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
           className={`${detail ? "hidden" : "block"} w-full shrink-0 overflow-y-auto border-border p-2 @3xl:block @3xl:w-64 @3xl:border-r`}
         >
           {error && <Problem>{error}</Problem>}
-          <ChannelList channels={channels} selectedId={id} open={open} />
+          <ChannelList channels={channels} waiting={tasks.waiting} selectedId={id} open={open} />
         </nav>
         {detail ? (
-          <section aria-label={channel?.name ?? "New channel"} className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <section aria-label={title} className="flex min-h-0 min-w-0 flex-1 flex-col">
             <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-1 @3xl:px-4">
               <button
                 type="button"
-                className={`h-11 shrink-0 cursor-pointer px-3 text-sm text-muted-foreground ${settings && channel ? "" : "@3xl:hidden"}`}
-                onClick={() => back(settings && channel ? channel.id : "")}
+                className={`h-11 shrink-0 cursor-pointer px-3 text-sm text-muted-foreground ${(settings && channel) || task ? "" : "@3xl:hidden"}`}
+                onClick={() => back(task ? "tasks" : settings && channel ? channel.id : "")}
               >
                 <span aria-hidden="true">&lsaquo; </span>Back
               </button>
-              <h2 className="min-w-0 truncate text-sm font-medium">{channel?.name ?? "New channel"}</h2>
+              <h2 className="min-w-0 truncate text-sm font-medium">{title}</h2>
               {channel?.model && (
                 <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                   {channel.providerId} / {channel.model}
@@ -461,7 +474,11 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
                 </button>
               )}
             </header>
-            {settings ? (
+            {task ? (
+              <TaskChat key={task.id} task={task} refetch={tasks.refetch} />
+            ) : onTasks ? (
+              <TaskList tasks={tasks.tasks} error={tasks.error} channels={channels} open={open} />
+            ) : settings ? (
               <SettingsForm key={id} channel={channel ?? null} onSaved={back} refetch={refetch} />
             ) : (
               channel && <Chat key={id} channel={channel} openSettings={() => open(`${channel.id}/settings`)} />

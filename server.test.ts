@@ -6,6 +6,7 @@ import {
 import { afterEach, expect, test, vi } from "vitest";
 import type { ChannelView, Settings } from "./contract";
 import plugin from "./server";
+import { taskState } from "./tasks";
 
 const settings: Settings = {
   name: "Travel",
@@ -28,12 +29,37 @@ afterEach(async () => {
 async function setup() {
   let count = 0;
   const statuses = new Map<string, string>();
-  const spawn = vi.fn(async (_args: any) => {
+  const metadata = new Map<string, any>();
+  const tracker = new Map<string, any>();
+  const projects: any[] = [];
+  const callRpc = vi.fn(async ({ method, input }: any): Promise<any> => {
+    if (method === "listProjects") return { projects };
+    if (method === "createProject") {
+      projects.push({ id: `p${projects.length + 1}`, ...input });
+      return { project: projects.at(-1) };
+    }
+    if (method === "createTask") {
+      const id = `t${tracker.size + 1}`;
+      const prefix = projects.find((p) => p.id === input.projectId).prefix;
+      tracker.set(id, { ...input, id, key: `${prefix}-${tracker.size + 1}`, createdAt: new Date().toISOString() });
+      return { ok: true, task: tracker.get(id) };
+    }
+    if (method === "listTasks") return { tasks: [...tracker.values()] };
+    if (method === "getTask") return { task: tracker.get(input.taskId) ?? null };
+    if (method === "updateTask") {
+      tracker.set(input.taskId, { ...tracker.get(input.taskId), status: input.status });
+      return { ok: true, task: tracker.get(input.taskId) };
+    }
+    return {};
+  });
+  const spawn = vi.fn(async (args: any) => {
     const thread = makeThreadResponse({ id: `thr_${++count}` });
+    metadata.set(thread.id, { parent: args.parentThreadId, ...args.pluginMetadata });
     statuses.set(thread.id, "idle");
     return thread;
   });
   const update = vi.fn(async (_args: any) => makeThreadResponse());
+  const retry = vi.fn(async (_args: any): Promise<any> => ({}));
   const send = vi.fn(async ({ threadId }: any): Promise<any> => {
     void harness.behavior.emitThreadEvent("thread.idle", {
       thread: makeThreadResponse({ id: threadId }),
@@ -48,11 +74,15 @@ async function setup() {
         spawn,
         update,
         send,
-        list: async ({ threadIds }: any) =>
-          threadIds
+        stop: async () => ({}),
+        retry,
+        getPluginMetadata: async ({ threadId }: any) => metadata.get(threadId),
+        list: async ({ threadIds, parentThreadId }: any) =>
+          (threadIds ?? [...metadata].filter(([, m]) => m.parent === parentThreadId).map(([id]) => id))
             .filter((id: string) => statuses.has(id))
             .map((id: string) => ({ id, status: statuses.get(id), hasPendingInteraction: false, latestAttentionAt: 0, lastReadAt: 1 })),
       },
+      plugins: { callRpc: async (args: any) => args.outputSchema.parse(await callRpc(args)) },
       providers: {
         list: async () => [
           { id: "claude-code", displayName: "Claude", capabilities: { permissionModes: ["accept-edits", "auto", "full"] } },
@@ -86,7 +116,8 @@ async function setup() {
     await call("start_chat", { id: "everything" });
     return (await find("everything")).threadId!;
   };
-  return { tool, startEverything, harness, statuses, spawn, update, send, call, channels, find, create, instructions };
+  const tasks = async () => (await call("tasks", null)).tasks;
+  return { retry, tasks, tracker, callRpc, tool, startEverything, harness, statuses, spawn, update, send, call, channels, find, create, instructions };
 }
 
 test("starts with one Everything, which cannot be archived", async () => {
@@ -249,4 +280,122 @@ test("changing a purpose by tool waits for the user's agreement", async () => {
   await vi.waitFor(async () => expect((await t.find(id)).purpose).toBe("Trains only"));
   await t.tool("update_channel", { channel: "Travel", archived: true }, main);
   expect(await t.find(id)).toMatchObject({ archived: true });
+});
+
+const job = { title: "Compare trains", instructions: "Paris to Rome", done_when: "A table exists" };
+
+test("a request becomes one task on the channel's agent, and a retried call adds nothing", async () => {
+  const t = await setup();
+  const id = await t.create();
+  const [a, b] = await Promise.all([t.tool("create_task", job, "thr_1"), t.tool("create_task", job, "thr_1")]);
+  expect(a).toContain("Started TRAVEL-1");
+  expect(b).toContain("already exists");
+  expect(t.tracker.size).toBe(1);
+  expect(t.spawn).toHaveBeenCalledTimes(2);
+  expect(t.spawn.mock.calls[1]![0]).toMatchObject({ parentThreadId: "thr_1", providerId: "claude-code", model: "sonnet" });
+  expect(t.tracker.get("t1").status).toBe("in_progress");
+  t.statuses.set("thr_2", "active");
+  expect(await t.tasks()).toMatchObject([{ key: "TRAVEL-1", channelId: id, state: "working", threadId: "thr_2" }]);
+});
+
+test("a task chat can finish its task but never start one", async () => {
+  const t = await setup();
+  await t.create();
+  await t.tool("create_task", job, "thr_1");
+  const briefing = await t.instructions(t.spawn.mock.calls[1]![0].pluginMetadata, "thr_2");
+  expect(briefing).toContain("finish_task");
+  expect(briefing).not.toContain("create_task");
+  await t.tool("create_task", { ...job, title: "More" }, "thr_2").catch(() => {});
+  await t.tool("finish_task", { summary: "x" }, "thr_1").catch(() => {});
+  expect(t.tracker.size).toBe(1);
+  expect(t.tracker.get("t1").status).toBe("in_progress");
+
+  await t.tool("finish_task", { summary: "Night train wins" }, "thr_2");
+  expect(await t.tasks()).toMatchObject([{ state: "review", summary: "Night train wins" }]);
+  // Asking for the same thing again later is a new task.
+  await t.tool("create_task", job, "thr_1");
+  expect(t.tracker.size).toBe(2);
+});
+
+test("only the user closes a task, and an agent cannot reopen it", async () => {
+  const t = await setup();
+  await t.create();
+  await t.tool("create_task", job, "thr_1");
+  const [task] = await t.tasks();
+  await t.call("task_action", { id: task.id, action: "done" });
+  await t.tool("finish_task", { summary: "late" }, "thr_2").catch(() => {});
+  expect(t.tracker.get("t1").status).toBe("done");
+  expect(await t.tasks()).toMatchObject([{ state: "done" }]);
+});
+
+test("a task whose chat could not start shows as failed and can be retried without a duplicate", async () => {
+  const t = await setup();
+  await t.create();
+  t.spawn.mockRejectedValueOnce(new Error("no quota"));
+  await t.tool("create_task", job, "thr_1").catch(() => {});
+  const [task] = await t.tasks();
+  expect(task).toMatchObject({ state: "failed", error: "no quota", threadId: null });
+  expect(t.tracker.get("t1").status).toBe("todo");
+  await t.call("task_action", { id: task.id, action: "retry" });
+  expect(await t.tasks()).toMatchObject([{ key: "TRAVEL-1", error: null, threadId: "thr_2" }]);
+  expect(t.tracker.size).toBe(1);
+});
+
+test("a restart after the chat started adopts it instead of starting another", async () => {
+  const t = await setup();
+  await t.create();
+  // The thread is created, but bb goes down before its id is saved.
+  const start = t.spawn.getMockImplementation()!;
+  t.spawn.mockImplementationOnce(async (args) => {
+    await start(args);
+    throw new Error("bb stopped");
+  });
+  await t.tool("create_task", job, "thr_1").catch(() => {});
+  await t.harness.behavior.runService("repair-tasks").done;
+  expect(await t.tasks()).toMatchObject([{ threadId: "thr_2", error: null, state: "stopped" }]);
+  expect(t.tracker.get("t1").status).toBe("in_progress");
+  expect(t.spawn).toHaveBeenCalledTimes(2);
+});
+
+test("a task interrupted by a restart is resumed in its own chat", async () => {
+  const t = await setup();
+  await t.create();
+  await t.tool("create_task", job, "thr_1");
+  t.statuses.set("thr_2", "error");
+  const [task] = await t.tasks();
+  expect(task.state).toBe("failed");
+  await t.call("task_action", { id: task.id, action: "retry" });
+  expect(t.retry).toHaveBeenCalledWith({ threadId: "thr_2" });
+  expect(t.spawn).toHaveBeenCalledTimes(2);
+});
+
+test("Everything must name a real channel for a task", async () => {
+  const t = await setup();
+  const main = await t.startEverything();
+  await t.create();
+  await expect(t.tool("create_task", job, main)).rejects.toThrow("Travel (Plan trips)");
+  expect(await t.tool("create_task", { ...job, channel: "travel" }, main)).toContain("Started TRAVEL-1 in Travel");
+});
+
+test("open tasks report to a channel's new chat after a handover", async () => {
+  const t = await setup();
+  const id = await t.create();
+  await t.tool("create_task", job, "thr_1");
+  await t.call("refresh_chat", { id });
+  await vi.waitFor(() => expect(t.update).toHaveBeenCalledWith({ threadId: "thr_2", parentThreadId: "thr_3" }));
+});
+
+test("task state comes from the tracker and the live chat together", () => {
+  const link = { taskId: "t", threadId: "x" };
+  const thread = (status: string, hasPendingInteraction = false) => ({ id: "x", status, hasPendingInteraction });
+  const state = (status: any, live?: ReturnType<typeof thread>) => taskState(link, { status }, live);
+  expect(state("in_progress", thread("active"))).toBe("working");
+  expect(state("in_progress", thread("active", true))).toBe("needs-input");
+  expect(state("in_progress", thread("idle"))).toBe("stopped");
+  expect(state("in_progress", thread("error"))).toBe("failed");
+  expect(state("in_progress")).toBe("stopped");
+  expect(state("in_review", thread("idle"))).toBe("review");
+  expect(state("done", thread("active"))).toBe("done");
+  expect(taskState(link, null, thread("idle"))).toBe("canceled");
+  expect(taskState({ taskId: "t", threadId: null }, { status: "todo" }, undefined)).toBe("failed");
 });

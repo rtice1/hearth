@@ -1,0 +1,281 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+import { PERSONAL_PROJECT, type Channel, type Settings, type TaskView } from "./contract";
+import type { Store, TaskLink } from "./store";
+
+const trackerTask = z.object({
+  id: z.string(),
+  key: z.string(),
+  title: z.string(),
+  status: z.enum(["backlog", "todo", "in_progress", "in_review", "done", "canceled"]),
+});
+type TrackerTask = z.infer<typeof trackerTask>;
+const project = z.object({ id: z.string(), prefix: z.string() });
+const mutation = z.object({
+  ok: z.boolean(),
+  task: trackerTask.optional(),
+  error: z.object({ message: z.string() }).optional(),
+});
+
+export type LiveThread = { id: string; status: string; hasPendingInteraction: boolean };
+type LiveThreads = (threadIds: string[]) => Promise<Map<string, LiveThread>>;
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+export const TASK_INSTRUCTIONS = `You are working on one task in the user's Channels workspace. Do all of the work here. Ask the user if you are blocked. When the work meets "Done when", call finish_task with a short summary and links to anything you made, then repeat that summary as your final message. Only the user marks a task done. Do not send, publish, merge, buy or delete anything without the user's approval.`;
+
+export function environmentFor({ projectId, machineId }: Pick<Settings, "projectId" | "machineId">) {
+  if (projectId === PERSONAL_PROJECT)
+    return { type: "host" as const, ...(machineId ? { hostId: machineId } : {}), workspace: { type: "personal" as const } };
+  if (machineId)
+    return { type: "host" as const, hostId: machineId, workspace: { type: "unmanaged" as const, path: null } };
+  return { type: "project-default" as const };
+}
+
+export function taskState(
+  link: Pick<TaskLink, "taskId" | "threadId">,
+  task: Pick<TrackerTask, "status"> | null,
+  thread: LiveThread | undefined,
+): TaskView["state"] {
+  if (!link.taskId || !link.threadId) return "failed";
+  // The user deleted it from the tracker.
+  if (!task || task.status === "canceled") return "canceled";
+  if (task.status === "done") return "done";
+  if (thread?.hasPendingInteraction) return "needs-input";
+  if (thread && thread.status !== "idle" && thread.status !== "error") return "working";
+  if (task.status === "in_review") return "review";
+  return thread?.status === "error" ? "failed" : "stopped";
+}
+
+export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThreads) {
+  const changed = () => bb.realtime.publish("changed", null);
+
+  async function tracker<T>(method: string, input: Record<string, unknown>, output: z.ZodType<T>): Promise<T> {
+    try {
+      return await bb.sdk.plugins.callRpc({ pluginId: "tasks", method, input: input as never, outputSchema: output });
+    } catch (error) {
+      throw new Error(`bb's Tasks plugin did not answer (${message(error)}). Check that it is installed and enabled.`);
+    }
+  }
+  async function mutate(method: string, input: Record<string, unknown>) {
+    const result = await tracker(method, input, mutation);
+    if (!result.ok || !result.task) throw new Error(result.error?.message ?? "The Tasks plugin refused the change.");
+    return result.task;
+  }
+  const getTask = async (taskId: string) =>
+    (await tracker("getTask", { taskId }, z.object({ task: trackerTask.nullable() }))).task;
+
+  // One at a time, so parallel calls cannot create the same task or tracker project twice.
+  let queue: Promise<unknown> = Promise.resolve();
+  function inOrder<T>(work: () => Promise<T>): Promise<T> {
+    const result = queue.then(work);
+    queue = result.catch(() => {});
+    return result;
+  }
+
+  async function projectFor(channel: Channel): Promise<string> {
+    const { projects } = await tracker("listProjects", {}, z.object({ projects: z.array(project) }));
+    const saved = store.tasksProject(channel.id);
+    if (saved && projects.some((p) => p.id === saved)) return saved;
+    const base = channel.name.toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^[0-9]+/, "").slice(0, 6) || "CH";
+    const taken = new Set(projects.map((p) => p.prefix));
+    let prefix = base;
+    for (let n = 2; taken.has(prefix); n++) prefix = `${base}${n}`;
+    const created = await tracker("createProject", { name: channel.name, prefix, color: channel.color }, z.object({ project }));
+    store.setTasksProject(channel.id, created.project.id);
+    return created.project.id;
+  }
+
+  /** A task made just before a crash, whose id was never saved. */
+  async function unsavedTask(link: TaskLink, projectId: string) {
+    const { tasks } = await tracker(
+      "listTasks",
+      { projectId, search: link.title },
+      z.object({ tasks: z.array(trackerTask.extend({ createdAt: z.string() })) }),
+    );
+    return tasks.find(
+      (t) => t.title === link.title && Date.parse(t.createdAt) >= link.createdAt - 1000 && !store.links.byTask(t.id),
+    );
+  }
+
+  /** A thread started just before a crash, whose id was never saved. */
+  async function unsavedThread(link: TaskLink) {
+    const threads = await bb.sdk.threads.list({ originPluginId: bb.pluginId, parentThreadId: link.originThreadId, limit: 100 });
+    for (const thread of threads) {
+      if (store.links.byThread(thread.id)) continue;
+      const metadata = await bb.sdk.threads.getPluginMetadata({ threadId: thread.id });
+      if (metadata.taskLinkId === link.id) return thread.id;
+    }
+    return undefined;
+  }
+
+  /** Runs the steps that have not been saved yet, so it is safe to call again after a failure. */
+  async function resume(id: string, retrying: boolean): Promise<TaskLink> {
+    let link = store.links.get(id)!;
+    try {
+      const channel = store.get(link.channelId)!;
+      const { providerId, model, reasoningLevel, permissionMode } = channel;
+      if (!providerId || !model || !reasoningLevel || !permissionMode)
+        throw new Error(`${channel.name} has no agent yet. The user can choose one in its Settings.`);
+
+      if (!link.taskId) {
+        const projectId = await projectFor(channel);
+        const task =
+          (retrying ? await unsavedTask(link, projectId) : undefined) ??
+          (await mutate("createTask", {
+            projectId,
+            title: link.title,
+            description: `${link.instructions}\n\n**Done when:** ${link.doneWhen}`,
+            status: "todo",
+          }));
+        store.links.set(id, { taskId: task.id, taskKey: task.key });
+        link = store.links.get(id)!;
+      }
+
+      if (!link.threadId) {
+        const threadId =
+          (retrying ? await unsavedThread(link) : undefined) ??
+          (
+            await bb.sdk.threads.spawn({
+              projectId: channel.projectId,
+              providerId,
+              model,
+              reasoningLevel,
+              permissionMode,
+              environment: environmentFor(channel),
+              parentThreadId: link.originThreadId,
+              title: `${link.taskKey}: ${link.title}`,
+              pluginMetadata: { role: "task", channelId: channel.id, taskLinkId: id },
+              prompt: `${link.title}\n\n${link.instructions}\n\nDone when: ${link.doneWhen}`,
+            })
+          ).id;
+        store.links.set(id, { threadId });
+      }
+      link = store.links.get(id)!;
+
+      await tracker("taskThreadsAttach", { taskId: link.taskId!, threadId: link.threadId! }, z.unknown());
+      const task = await getTask(link.taskId!);
+      // The agent may already have finished, or the user may have changed it.
+      if (task && ["backlog", "todo"].includes(task.status))
+        await mutate("updateTask", { taskId: task.id, status: "in_progress", authorName: channel.name });
+      store.links.set(id, { lastError: null, ready: 1 });
+      return store.links.get(id)!;
+    } catch (error) {
+      store.links.set(id, { lastError: message(error) });
+      throw error;
+    } finally {
+      changed();
+    }
+  }
+
+  function create(channel: Channel, originThreadId: string, input: { title: string; instructions: string; doneWhen: string }) {
+    return inOrder(async () => {
+      const key = createHash("sha256")
+        .update(JSON.stringify([originThreadId, channel.id, input.title.toLowerCase(), input.instructions]))
+        .digest("hex");
+      const existing = store.links.byKey(key);
+      if (existing?.ready) return { link: existing, created: false };
+      const id = existing?.id ?? randomUUID();
+      if (!existing) store.links.create({ id, requestKey: key, channelId: channel.id, originThreadId, ...input });
+      return { link: await resume(id, existing !== undefined), created: true };
+    });
+  }
+
+  async function finish(threadId: string, summary: string) {
+    const link = store.links.byThread(threadId);
+    if (!link?.taskId) throw new Error("This chat is not working on a task.");
+    const task = await getTask(link.taskId);
+    if (!task) throw new Error("This task was deleted from the tracker.");
+    if (task.status === "done" || task.status === "canceled")
+      throw new Error(`The user already marked ${task.key} ${task.status}. Leave it that way.`);
+    await mutate("updateTask", { taskId: task.id, status: "in_review", authorName: store.get(link.channelId)!.name });
+    // Freeing the key lets the same request be made again later.
+    store.links.set(link.id, { summary, requestKey: `finished:${link.id}` });
+    await tracker("createComment", { taskId: task.id, body: summary, notify: false }, z.unknown()).catch((error) =>
+      bb.log.warn(`Result of ${task.key} was saved but not added as a comment: ${message(error)}`),
+    );
+    changed();
+    return task.key;
+  }
+
+  async function view(channelId: string | null): Promise<TaskView[]> {
+    const links = store.links.list(channelId);
+    const [live, tasks] = await Promise.all([
+      liveThreads(links.flatMap((l) => l.threadId ?? [])),
+      Promise.all(links.map((l) => (l.taskId ? getTask(l.taskId) : null))),
+    ]);
+    return links.map((link, i) => {
+      const state = taskState(link, tasks[i]!, live.get(link.threadId ?? ""));
+      const closed = state === "done" || state === "canceled";
+      if (closed !== link.closed) store.links.close(link.id, closed);
+      return {
+        id: link.id,
+        key: link.taskKey,
+        title: tasks[i]?.title ?? link.title,
+        channelId: link.channelId,
+        state,
+        summary: link.summary,
+        error: link.lastError,
+        threadId: live.has(link.threadId ?? "") ? link.threadId : null,
+        createdAt: link.createdAt,
+      };
+    });
+  }
+
+  async function act(id: string, action: "done" | "cancel" | "retry") {
+    const link = store.links.get(id);
+    if (!link) throw new Error("That task no longer exists.");
+    if (action === "retry") {
+      // bb interrupts running chats when it restarts, and waits for a retry.
+      if (link.ready && link.threadId) await bb.sdk.threads.retry({ threadId: link.threadId });
+      else await inOrder(() => resume(id, true));
+      changed();
+      return;
+    }
+    if (action === "cancel" && link.threadId) {
+      const thread = (await liveThreads([link.threadId])).get(link.threadId);
+      if (thread && !["idle", "error"].includes(thread.status)) await bb.sdk.threads.stop({ threadId: thread.id });
+    }
+    if (link.taskId && (await getTask(link.taskId)))
+      await mutate("updateTask", { taskId: link.taskId, status: action === "done" ? "done" : "canceled", authorName: "You" });
+    if (!link.taskId || !link.threadId) store.links.remove(id);
+    else {
+      store.links.set(id, { requestKey: `finished:${id}` });
+      store.links.close(id, true);
+    }
+    changed();
+  }
+
+  /** Results go to the parent chat, so open tasks follow a channel to its new chat. */
+  async function moveOrigin(from: string, to: string) {
+    for (const link of store.links.openFrom(from)) {
+      store.links.set(link.id, { originThreadId: to });
+      if (link.threadId)
+        await bb.sdk.threads
+          .update({ threadId: link.threadId, parentThreadId: to })
+          .catch((error) => bb.log.warn(`${link.taskKey} still reports to the old chat: ${message(error)}`));
+    }
+  }
+
+  // A restart can interrupt create_task. Finish what already has a thread, and never start new work unasked.
+  bb.background.service("repair-tasks", {
+    async start(signal) {
+      for (const { id } of store.links.unready()) {
+        if (signal.aborted) return;
+        await inOrder(async () => {
+          const link = store.links.get(id);
+          if (!link || link.ready) return;
+          const threadId = link.threadId ?? (link.taskId ? await unsavedThread(link) : undefined);
+          if (threadId) {
+            store.links.set(id, { threadId });
+            await resume(id, true);
+          } else store.links.set(id, { lastError: link.lastError ?? "bb restarted before this task's chat started." });
+        }).catch((error) => bb.log.warn(`Could not repair task ${id}: ${message(error)}`));
+      }
+      changed();
+    },
+  });
+
+  return { create, finish, view, act, moveOrigin };
+}
