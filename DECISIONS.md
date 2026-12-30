@@ -104,6 +104,15 @@ Choices and findings that differ from PLAN.md.
 - Small page previews run without scripts. The full preview does run them, in bb's sandbox.
 - `BRIEFING` is 5.
 
+## Phase 9
+
+- In a git project each task gets its own worktree and branch, so tasks do not touch each other's files or main. Other tasks keep sharing their channel's folder. bb needs the machine named for this.
+- When agents push: after the user presses "Open pull request", asks for it in the chat, sends picked review findings while a pull request is open, or has Auto-fix on. Auto-fix then pushes by itself, without asking each time. These limits are instructions to the agent, not a technical block.
+- Merging is only done by the user's own button, through bb's pull request plugin. Agents are told never to merge.
+- Auto-fix is off for every task at first. It looks every 2 minutes, answers each failure or comment once, and stops after 3 tries or a merge. It waits during quiet hours and "Pause all". Only comments from owners, members and collaborators of the repository count, because a stranger's comment could steer an agent that pushes code.
+- A review is done by a second agent in the same folder. It is told to change nothing. Its findings go to the first agent only when the user picks them.
+- Pull requests use bb's pull request plugin and the `gh` tool, so they work with GitHub only.
+
 ## Phase 10
 
 - A task can start up to 6 helpers, and helpers cannot start their own. They work at the same time in the task's own folder, so each is told which files are its own and only the task commits. bb tells the task when they finish.
