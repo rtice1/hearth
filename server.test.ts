@@ -518,6 +518,24 @@ test("Everything must name a real channel for a task", async () => {
   expect(await t.tool("create_task", { ...job, channel: "travel" }, main)).toContain("Started TRAVEL-1 in Travel");
 });
 
+test("a task started from Everything belongs to its channel's chat, which is told about it", async () => {
+  const t = await setup();
+  const main = await t.startEverything();
+  const id = await t.create();
+  const chat = (await t.find(id)).threadId!;
+  const answers = await Promise.all([1, 2].map(() => t.tool("create_task", { ...job, channel: "travel" }, main)));
+  expect(answers[0]).toContain(`[Travel](/threads/${chat})`);
+  expect(answers[1]).toContain("already exists");
+  expect(t.spawn.mock.lastCall![0].parentThreadId).toBe(chat);
+  expect(t.send).toHaveBeenCalledOnce();
+  expect(t.send.mock.calls[0]![0]).toMatchObject({ threadId: chat, mode: "queue-if-active", input: [{ visibility: "agent-only" }] });
+
+  // A channel whose chat is gone cannot follow anything.
+  t.statuses.delete(chat);
+  expect(await t.tool("create_task", { ...job, title: "Later", channel: "travel" }, main)).toContain("The result will arrive here");
+  expect(t.spawn.mock.lastCall![0].parentThreadId).toBe(main);
+});
+
 test("open tasks report to a channel's new chat after a handover", async () => {
   const t = await setup();
   const id = await t.create();
@@ -548,6 +566,7 @@ test("a chat that was told something else is updated in a full copy, which takes
   expect(t.fork.mock.calls[0]![0]).toMatchObject({ sourceThreadId: "thr_1", pluginMetadata: { channelId: id } });
   expect(JSON.stringify(t.fork.mock.calls[0]![0].agentContextSeed)).toContain("Prefers trains");
   expect(await t.find(id)).toMatchObject({ threadId: "thr_3", outdated: false, pastChats: [] });
+  expect(await t.call("chat_page", { threadId: "thr_1" })).toMatchObject({ to: id });
   // Archiving it would archive its tasks too.
   expect(t.archive).not.toHaveBeenCalled();
   expect(t.update.mock.calls).toEqual([[{ threadId: "thr_1", visibility: "hidden" }]]);

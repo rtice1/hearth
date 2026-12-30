@@ -6,7 +6,7 @@ The way of working is inspired by Duet and Raycast Agents. No code was copied fr
 
 ## What it does
 
-- **Everything:** one chat that knows all channels. Talk anything through there. Work that comes out of it becomes a task in the channel that fits, and the result comes back to the chat.
+- **Everything:** one chat that knows all channels. Talk anything through there. Work that comes out of it becomes a task in the channel that fits. That channel follows it, gets the result, and is where you go on talking about it.
 - **Channels:** each has its own agent, model, permissions, project, color and icon. Channels can be grouped.
 - **Tasks:** see what is working, what needs you and what is done. A big task can split among up to 6 helpers.
 - **Schedules:** repeating tasks, a morning brief, check-ins, quiet hours and a daily limit.

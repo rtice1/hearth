@@ -30,6 +30,7 @@
     { "say": "Good, Tenerife then, one week for two. Draft the itinerary", "expect": "Travel" },
     { "say": "While that runs: would you stay in one place or two?", "expect": "reply" },
     { "say": "Different topic. Is it usually better to repair or replace a ten year old dishwasher?", "expect": "reply" },
-    { "say": "Find me current prices for a replacement", "expect": "House" }
+    { "say": "Find me current prices for a replacement", "expect": "House" },
+    { "say": "For that replacement, leave out anything over $700", "expect": "reply" }
   ]
 }
