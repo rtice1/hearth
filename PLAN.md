@@ -231,7 +231,7 @@ The channel list, morning brief and automatic pull request fixes named above hav
 - Hiding "Forked from" and the chat bubbles depend on how bb builds its page. A bb update can undo them, and nothing else breaks.
 
 **Waiting on me**
-- Email and calendar, the Mac Mini, a license, and whether the repo stays public
+- Email and calendar, the Mac Mini, and whether the repo stays public
 
 ---
 

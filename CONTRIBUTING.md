@@ -62,7 +62,7 @@ CI runs all four. It cannot check how agents behave, so do that by hand in your 
 - **The plugin's id stays `channels`.** bb stores everyone's data under it.
 - **`app.tsx` and the other screens** import only types from `contract.ts`.
 - **What the build does not bundle goes in `dependencies`.** An install from GitHub leaves out `devDependencies`. `bb plugin doctor` finds this.
-- **No code copied** from OpenDuet or other projects. Ideas are fine.
+- **No code copied** from OpenDuet or other projects. Ideas are fine. The components from bb are the exception, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) has their notice.
 
 `server.ts` is the backend, `app.tsx` the interface, and `contract.ts` holds the types they share. After a bb upgrade, run `node scripts/bb-classes.mjs` and rebuild. It reads the global `bb-app` package, which must be the same version.
 
@@ -80,3 +80,7 @@ To release:
 3. Open a pull request with only that, and merge it.
 
 CI then makes the tag and the GitHub release from the changelog. Never move or delete a tag: bb refuses a plugin whose tag changed. Fix a bad release with a new one, since bb does not go back to older versions.
+
+## License
+
+Hearth is under the [MIT license](LICENSE). What you contribute is under it too.

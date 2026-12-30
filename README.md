@@ -108,3 +108,7 @@ All use Cmd+Option (Ctrl+Alt outside macOS). Change them in bb's Settings, under
 ## Contributing
 
 [CONTRIBUTING.md](CONTRIBUTING.md) explains the setup, the checks and how releases work. [DECISIONS.md](DECISIONS.md) records why things work the way they do, and [PLAN.md](PLAN.md) lists what could come next under Future work.
+
+## License
+
+[MIT](LICENSE). Parts come from bb, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
