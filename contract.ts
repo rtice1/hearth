@@ -58,6 +58,38 @@ export const taskViewSchema = z.object({
 });
 export type TaskView = z.infer<typeof taskViewSchema>;
 
+export const scheduleSchema = z.object({
+  id: z.string(),
+  channelId: z.string(),
+  title: z.string(),
+  instructions: z.string(),
+  cron: z.string(),
+  on: z.boolean(),
+  nextRunAt: z.number().nullable(),
+  last: z.object({ at: z.number(), state: z.enum(["held", "started", "skipped", "failed"]), note: z.string().nullable() }).nullable(),
+});
+export type ScheduleView = z.infer<typeof scheduleSchema>;
+
+export const taskDetailsSchema = z.object({
+  /** What the agent is doing this moment, while it works. */
+  now: z.string().nullable(),
+  decisions: z.array(z.string()),
+  files: z.array(z.object({ path: z.string(), changed: z.boolean() })),
+});
+export type TaskDetails = z.infer<typeof taskDetailsSchema>;
+
+const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+/** Everything Channels does without being asked. All of it starts off. */
+export const proactiveSchema = z.object({
+  paused: z.boolean().default(false),
+  brief: z.object({ on: z.boolean(), time }).default({ on: false, time: "08:00" }),
+  checkins: z.object({ on: z.boolean() }).default({ on: false }),
+  quiet: z.object({ on: z.boolean(), from: time, to: time }).default({ on: false, from: "22:00", to: "07:00" }),
+  /** Most scheduled tasks, briefs and check-ins in one day. */
+  dailyLimit: z.number().int().min(1).max(100).default(10),
+});
+export type Proactive = z.infer<typeof proactiveSchema>;
+
 const option = z.object({ id: z.string(), name: z.string() });
 const idInput = z.object({ id: z.string() });
 const summaryChoice = z.object({ providerId: z.string(), model: z.string() }).nullable();
@@ -88,9 +120,29 @@ export const rpcContract = defineRpcContract({
   start_chat: { input: idInput, output: z.null() },
   refresh_chat: { input: idInput, output: z.null() },
   tasks: { input: z.null(), output: z.object({ tasks: z.array(taskViewSchema) }) },
+  task_details: { input: idInput, output: taskDetailsSchema },
   // The channel's agent starts it, so it writes the title and what "done" means.
   add_task: { input: z.object({ channelId: z.string(), text: z.string().trim().min(1).max(20000) }), output: z.null() },
   task_action: { input: idInput.extend({ action: z.enum(["done", "cancel", "retry"]) }), output: z.null() },
+  schedules: { input: z.null(), output: z.object({ schedules: z.array(scheduleSchema) }) },
+  // A new schedule is switched on, because the user made it by hand.
+  save_schedule: {
+    input: z.object({
+      id: z.string().nullable(),
+      channelId: z.string(),
+      title: z.string().trim().min(1).max(120),
+      instructions: z.string().trim().min(1).max(20000),
+      cron: z.string().trim().min(1).max(100),
+    }),
+    output: z.null(),
+  },
+  set_schedule: { input: idInput.extend({ on: z.boolean() }), output: z.null() },
+  run_schedule_now: { input: idInput, output: z.string() },
+  delete_schedule: { input: idInput, output: z.null() },
+  /** Called by bb Automations when a run is due. */
+  run_schedule: { input: z.object({ automationId: z.string(), runId: z.string().min(1).max(200) }), output: z.string() },
+  proactive: { input: z.null(), output: proactiveSchema },
+  set_proactive: { input: proactiveSchema, output: z.null() },
   // Null turns channel summaries off.
   summary_settings: { input: z.null(), output: z.object({ model: summaryChoice, error: z.string().nullable() }) },
   set_summary_model: { input: z.object({ model: summaryChoice }), output: z.null() },

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { listAgents } from "./agents";
 import { groupName, settingsSchema, type Channel, type ChannelView, type Settings } from "./contract";
 import type { Store } from "./store";
+import type { createSchedules } from "./schedules";
 import type { createTasks } from "./tasks";
 
 const COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899"];
@@ -11,6 +12,7 @@ const MODES = settingsSchema.shape.permissionMode.options;
 type Deps = {
   store: Store;
   tasks: ReturnType<typeof createTasks>;
+  schedules: ReturnType<typeof createSchedules>;
   save(input: { id: string | null; settings: Settings; newChat: boolean; group?: string | null }): Promise<{ result: string; id: string | null }>;
   status(channels: Channel[]): Promise<ChannelView["status"][]>;
 };
@@ -18,7 +20,7 @@ type Deps = {
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const names = (items: { name: string }[]) => items.map((item) => item.name).join(", ") || "none";
 
-export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, status }: Deps) {
+export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, schedules, status }: Deps) {
   /** The caller is found by its thread, because thread metadata can be forged. */
   function callerOf(threadId: string): Channel {
     const caller = store.list().find((channel) => channel.threadId === threadId);
@@ -29,6 +31,25 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
     const caller = callerOf(threadId);
     if (caller.kind !== "everything") throw new Error("Only the Everything chat can create or change channels.");
     return caller;
+  }
+
+  /** The channel new work goes to. A channel's own chat can only pick itself. */
+  function targetOf(threadId: string, channel: string | undefined): Channel {
+    const caller = callerOf(threadId);
+    const choices = store.list().filter((c) => c.kind === "channel" && !c.archived);
+    const target =
+      caller.kind === "channel" && (!channel || same(channel, caller.name))
+        ? caller
+        : caller.kind === "everything" && channel
+          ? choices.find((c) => same(c.name, channel))
+          : undefined;
+    if (!target)
+      throw new Error(
+        caller.kind === "channel"
+          ? `This chat can only start tasks for ${caller.name}. Tell the user which channel fits.`
+          : `Choose one of these channels, or ask the user if none fits: ${choices.map((c) => `${c.name} (${c.purpose.slice(0, 150)})`).join("; ") || "there are none yet"}.`,
+      );
+    return target;
   }
 
   async function agents() {
@@ -77,7 +98,11 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
       const caller = callerOf(threadId);
       const channels = store.list();
       // Without the Tasks plugin the rest is still worth knowing.
-      const [statuses, open] = await Promise.all([status(channels), tasks.view(null).catch(() => [])]);
+      const [statuses, open, planned] = await Promise.all([
+        status(channels),
+        tasks.view(null).catch(() => []),
+        schedules.view().catch(() => []),
+      ]);
       return JSON.stringify({
         this_chat: caller.name,
         channels: channels.map((c, i) => ({
@@ -93,6 +118,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
             .filter((t) => t.channelId === c.id && t.state !== "done" && t.state !== "canceled")
             .slice(0, 20)
             .map(({ key, title, state }) => ({ key, title, state })),
+          schedules: planned.filter((s) => s.channelId === c.id).map(({ title, cron, on }) => ({ title, cron, on })),
         })),
         agents: await agents(),
       });
@@ -149,20 +175,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
       channel: z.string().optional().describe("Channel name. Required in Everything."),
     }),
     async execute({ title, instructions, done_when, channel }, { threadId }) {
-      const caller = callerOf(threadId);
-      const choices = store.list().filter((c) => c.kind === "channel" && !c.archived);
-      const target =
-        caller.kind === "channel" && (!channel || same(channel, caller.name))
-          ? caller
-          : caller.kind === "everything" && channel
-            ? choices.find((c) => same(c.name, channel))
-            : undefined;
-      if (!target)
-        throw new Error(
-          caller.kind === "channel"
-            ? `This chat can only start tasks for ${caller.name}. Tell the user which channel fits.`
-            : `Choose one of these channels, or ask the user if none fits: ${choices.map((c) => `${c.name} (${c.purpose.slice(0, 150)})`).join("; ") || "there are none yet"}.`,
-        );
+      const target = targetOf(threadId, channel);
       const { link, created } = await tasks.create(target, threadId, { title, instructions, doneWhen: done_when });
       return created
         ? `Started ${link.taskKey} in ${target.name}: ${link.title}. The result will arrive here.`
@@ -171,12 +184,52 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
   });
 
   bb.agents.registerTool({
+    name: "create_schedule",
+    description: "Plan a task that starts by itself at set times. It is created switched off, and only the user can switch it on.",
+    presentation: { label: { pending: "Planning", completed: "Planned" } },
+    parameters: z.object({
+      title: z.string().trim().min(1).max(120),
+      instructions: z.string().trim().min(1).max(20000).describe("Everything each run needs. It cannot see this chat or earlier runs."),
+      done_when: z.string().trim().min(1).max(2000),
+      cron: z.string().trim().min(1).max(100).describe("When, as five cron fields in the user's own time zone. 0 8 * * 1-5 is weekdays at 8:00."),
+      channel: z.string().optional().describe("Channel name. Required in Everything."),
+    }),
+    async execute({ title, instructions, done_when, cron, channel }, { threadId }) {
+      const target = targetOf(threadId, channel);
+      if ((await schedules.view()).some((s) => s.channelId === target.id && same(s.title, title)))
+        throw new Error(`${target.name} already has a schedule named ${title}. The user can change it under Tasks, Scheduled.`);
+      await schedules.saveTask(null, target, { title, instructions, doneWhen: done_when, cron });
+      return `Planned ${JSON.stringify(title)} in ${target.name}. It is off. Tell the user to switch it on under Tasks, Scheduled.${
+        target.permissionMode === "full" ? ` Also tell them that ${target.name}'s agent has full access and will not ask before running commands, even when nobody is watching.` : ""
+      }`;
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "stop_schedule",
+    description: "Switch a schedule off. Nothing is deleted.",
+    presentation: { label: { pending: "Switching off", completed: "Switched off" } },
+    parameters: z.object({ title: z.string(), channel: z.string().optional().describe("Channel name. Required in Everything.") }),
+    async execute({ title, channel }, { threadId }) {
+      const target = targetOf(threadId, channel);
+      const planned = (await schedules.view()).filter((s) => s.channelId === target.id);
+      const found = planned.find((s) => same(s.title, title));
+      if (!found) throw new Error(`No such schedule in ${target.name}. It has: ${planned.map((s) => s.title).join(", ") || "none"}.`);
+      await schedules.toggle(found.id, false);
+      return `Switched off ${JSON.stringify(found.title)}.`;
+    },
+  });
+
+  bb.agents.registerTool({
     name: "finish_task",
     description: "Hand in this task's result for the user to review. Call it once the work meets Done when.",
     presentation: { label: { pending: "Handing in result", completed: "Handed in result" } },
-    parameters: z.object({ summary: z.string().trim().min(1).max(4000).describe("What was done, with links or file paths") }),
-    async execute({ summary }, { threadId }) {
-      return `${await tasks.finish(threadId, summary)} is ready for the user to review. Repeat the summary as your final message.`;
+    parameters: z.object({
+      summary: z.string().trim().min(1).max(4000).describe("What was done, with links or file paths"),
+      decisions: z.array(z.string().trim().min(1).max(300)).max(10).optional().describe("Choices you made that the user may want to know about, one sentence each"),
+    }),
+    async execute({ summary, decisions }, { threadId }) {
+      return `${await tasks.finish(threadId, summary, decisions ?? [])} is ready for the user to review. Repeat the summary as your final message.`;
     },
   });
 
