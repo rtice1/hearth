@@ -1,11 +1,12 @@
 // Sends the requests in routing.json to Everything and checks where each one goes.
 // It creates channels and tasks, so point it at a throwaway bb, never your own:
-//   node test/routing.mjs http://127.0.0.1:39886 <agent> <model> <permission mode>
+//   node test/routing.mjs http://127.0.0.1:39886 <agent> <model> <permission mode> [skip this many requests]
 import { readFileSync } from "node:fs";
 
-const [url, providerId, model, permissionMode] = process.argv.slice(2);
+const [url, providerId, model, permissionMode, from = 0] = process.argv.slice(2);
 if (!permissionMode || new URL(url).port === "38886") throw new Error("Give a throwaway bb's URL, an agent, a model and a permission mode.");
-const { channels, requests } = JSON.parse(readFileSync(new URL("routing.json", import.meta.url), "utf8"));
+const { channels, requests: every } = JSON.parse(readFileSync(new URL("routing.json", import.meta.url), "utf8"));
+const requests = every.slice(Number(from));
 
 async function api(path, body) {
   const response = await fetch(`${url}/api/v1/${path}`, {

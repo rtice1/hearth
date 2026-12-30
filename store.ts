@@ -130,7 +130,7 @@ const MIGRATIONS = [
 ];
 
 /** Raise this when instructions or tools change, so older chats offer a fresh start. */
-export const BRIEFING = 6;
+export const BRIEFING = 7;
 
 const LINK_COLUMNS = `id, request_key AS requestKey, channel_id AS channelId, origin_thread_id AS originThreadId,
   parent_id AS parentId, title, instructions, done_when AS doneWhen, task_id AS taskId, task_key AS taskKey, thread_id AS threadId,

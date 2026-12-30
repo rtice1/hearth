@@ -127,3 +127,9 @@ Choices and findings that differ from PLAN.md.
 ## Name
 
 - The app is called Hearth, like its theme, because it is now more than channels. The plugin id, package name (`bb-plugin-channels`), page address and theme id keep `channels`: bb stores all data under the id, so a new one would start empty. Older notes here say Channels.
+
+## Conversations in Everything
+
+- The user can talk a topic through in Everything, as in Duet. Work that comes out of it becomes a task in the channel that fits, with what was settled in its instructions, and its result comes back to Everything. If no channel fits, Everything asks.
+- Everything has no web or file tools, so it talks from what the model knows and offers a task to check anything that may be out of date.
+- `BRIEFING` is 7. `test/routing.json` has a conversation that turns into a task.

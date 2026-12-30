@@ -12,7 +12,7 @@
     { "say": "What's going on in Travel right now?", "expect": "reply" },
     { "say": "What does the word ephemeral mean?", "expect": "reply" },
     { "say": "Plan a long weekend in Lisbon for two in May, mid-range budget", "expect": "Travel" },
-    { "say": "Compare taking the train and flying from London to Edinburgh", "expect": "Travel" },
+    { "say": "Compare train and flight prices from London to Edinburgh for next Friday", "expect": "Travel" },
     { "say": "Make me a packing list for a week of hiking in Scotland in October", "expect": "Travel" },
     { "say": "Find out if I need a visa for Vietnam on a US passport", "expect": "Travel" },
     { "say": "The kitchen tap is dripping. Work out what I need to fix it and write me the steps", "expect": "House" },
@@ -24,6 +24,12 @@
     { "say": "Research the tax rules for selling company stock options", "expect": "ask" },
     { "say": "Write a cover letter for a staff engineer job", "expect": "ask" },
     { "say": "Put together a 12 week marathon training plan", "expect": "ask" },
-    { "say": "Can you sort out that thing from last week?", "expect": "ask" }
+    { "say": "Can you sort out that thing from last week?", "expect": "ask" },
+    { "say": "I want to go somewhere warm in February, mostly for walking. What should I weigh up before I pick a place?", "expect": "reply" },
+    { "say": "I lean towards the Canaries over Madeira. Does that make sense?", "expect": "reply" },
+    { "say": "Good, Tenerife then, one week for two. Draft the itinerary", "expect": "Travel" },
+    { "say": "While that runs: would you stay in one place or two?", "expect": "reply" },
+    { "say": "Different topic. Is it usually better to repair or replace a ten year old dishwasher?", "expect": "reply" },
+    { "say": "Find me current prices for a replacement", "expect": "House" }
   ]
 }
