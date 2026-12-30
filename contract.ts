@@ -1,0 +1,67 @@
+import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+
+export const PERSONAL_PROJECT = "proj_personal";
+
+export const settingsSchema = z.object({
+  name: z.string().trim().min(1).max(60),
+  purpose: z.string().trim().max(2000),
+  color: z.string().regex(/^#[0-9a-f]{6}$/i),
+  providerId: z.string().min(1),
+  model: z.string().min(1),
+  reasoningLevel: z.string().min(1),
+  permissionMode: z.enum(["accept-edits", "auto", "full"]),
+  projectId: z.string().min(1),
+  machineId: z.string().min(1).nullable(),
+});
+export type Settings = z.infer<typeof settingsSchema>;
+
+const channelSchema = settingsSchema.extend({
+  id: z.string(),
+  kind: z.enum(["everything", "channel"]),
+  // Null until an agent has been chosen, which only happens for a new Everything.
+  providerId: z.string().nullable(),
+  model: z.string().nullable(),
+  reasoningLevel: z.string().nullable(),
+  permissionMode: settingsSchema.shape.permissionMode.nullable(),
+  threadId: z.string().nullable(),
+  archived: z.boolean(),
+});
+export type Channel = z.infer<typeof channelSchema>;
+
+const channelViewSchema = channelSchema.extend({
+  status: z.enum(["none", "idle", "working", "needs-input", "failed", "unread", "switching"]),
+  error: z.string().nullable(),
+  pastChats: z.array(z.object({ threadId: z.string(), endedAt: z.number() })),
+});
+export type ChannelView = z.infer<typeof channelViewSchema>;
+
+const option = z.object({ id: z.string(), name: z.string() });
+const idInput = z.object({ id: z.string() });
+
+export const rpcContract = defineRpcContract({
+  list: { input: z.null(), output: z.object({ channels: z.array(channelViewSchema) }) },
+  options: {
+    input: z.object({ machineId: z.string().nullable() }),
+    output: z.object({
+      providers: z.array(option.extend({ permissionModes: z.array(settingsSchema.shape.permissionMode) })),
+      projects: z.array(option),
+      machines: z.array(option),
+    }),
+  },
+  models: {
+    input: z.object({ providerId: z.string(), machineId: z.string().nullable() }),
+    output: z.object({
+      models: z.array(option.extend({ levels: z.array(option), defaultLevel: z.string(), isDefault: z.boolean() })),
+      error: z.string().nullable(),
+    }),
+  },
+  save: {
+    input: z.object({ id: z.string().nullable(), settings: settingsSchema, newChat: z.boolean() }),
+    // "needs-new-chat": nothing was saved. Call again with newChat once the user agrees.
+    output: z.object({ result: z.enum(["saved", "switching", "needs-new-chat"]), id: z.string().nullable() }),
+  },
+  start_chat: { input: idInput, output: z.null() },
+  move: { input: idInput.extend({ by: z.union([z.literal(-1), z.literal(1)]) }), output: z.null() },
+  archive: { input: idInput.extend({ archived: z.boolean() }), output: z.null() },
+});
