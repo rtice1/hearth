@@ -59,3 +59,8 @@ Choices and findings that differ from PLAN.md.
 - Opening Channels lands in Everything. Tasks have their own pages, `tasks` and `tasks/<channel id>`, because a phone has no room for the right-hand panel.
 - Channels have an icon, picked in Settings or by an agent. `BRIEFING` was not raised for this, so existing chats are not asked to restart.
 - bb's chat sits inside our page, so our plain classes can override its conditional ones. This once shrank its phone buttons and hid message times. `bb-classes.txt` lists bb's conditional classes so the build includes them and bb's win. After a bb upgrade run `node scripts/bb-classes.mjs` and rebuild.
+- Messages are bubbles, as in Duet, and the user's take the channel's color. bb has no option for this, so `chat-view.tsx` styles bb's own markup (`data-message-column`, `data-wide-block`). If a bb update renames those, the chat falls back to bb's plain look.
+- The channel's name opens its menu: Settings, order and archive. On phones a Chat/Tasks bar sits under the message box and hides while typing.
+- "Add a task" sends the request to the channel's chat, and its agent starts the task. In All tasks it goes to Everything, which picks the channel.
+- A new channel starts with Everything's agent, model and reasoning, but with that agent's most careful permission mode.
+- Not copied from Duet: channel groups, search, voice, scheduled tasks and the Make tab.

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useBbNavigate, useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
 import { Icon } from "@/components/ui/icon";
 import { ListLoadingPlaceholder } from "@/components/ui/list-loading-placeholder";
+import { cn } from "@/lib/utils";
 import { useTasks } from "./app-tasks";
 import type { ChannelView, rpcContract } from "./contract";
 import { ChannelIcon, Count, messageOf, Problem, Row, Spinner } from "./ui";
@@ -63,26 +64,24 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
 
   const known = channels.some((c) => c.id === id);
   const selectedId = known || id === NEW || id === "tasks" || id === "task" ? id : "everything";
+  const count = (tasks: typeof waiting) => (
+    <Count value={tasks.length} label={(n) => `${n} ${n === 1 ? "task" : "tasks"} waiting for you`} />
+  );
   const row = (channel: ChannelView) => {
     const main = channel.kind === "everything";
-    const about = main ? "Your main chat, across every channel" : (channel.summary ?? channel.purpose);
+    const about = main ? "Your main channel" : (channel.summary ?? channel.purpose);
     const selected = channel.id === selectedId;
     return (
       <Row active={selected} onClick={() => open(channel.id)}>
         <ChannelIcon channel={channel} className="size-5" />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate font-medium">{channel.name}</span>
-          {about && (
-            <span className="block truncate text-xs text-muted-foreground" title={about}>
-              {about}
-            </span>
-          )}
+        <span className="min-w-0 flex-1" title={about}>
+          <span className={cn("block truncate font-medium", !selected && !main && channel.status !== "unread" && "md:text-muted-foreground")}>
+            {channel.name}
+          </span>
+          {about && <span className="block truncate text-xs text-muted-foreground md:hidden">{about}</span>}
         </span>
         <Status channel={channel} selected={selected} />
-        <Count
-          value={waiting.filter((t) => main || t.channelId === channel.id).length}
-          label={(n) => `${n} ${n === 1 ? "task" : "tasks"} waiting for you`}
-        />
+        {!main && count(waiting.filter((t) => t.channelId === channel.id))}
       </Row>
     );
   };
@@ -95,23 +94,23 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
         <div key={c.id}>{row(c)}</div>
       ))}
       <ul className="space-y-1">
-        {live.map((c, i) => (
+        {live.map((c) => (
           <li key={c.id} className="relative pl-7.5">
-            <span aria-hidden="true" className="absolute -top-1 left-4 h-[calc(50%+4px)] w-2.5 rounded-bl-md border-b border-l border-border" />
-            {i < live.length - 1 && <span aria-hidden="true" className="absolute -top-1 bottom-0 left-4 border-l border-border" />}
+            <span aria-hidden="true" className="absolute left-4 top-0 h-1/2 w-3 rounded-bl-lg border-b border-l border-border" />
             {row(c)}
           </li>
         ))}
         <li className="pl-7.5">
           <Row active={selectedId === NEW} onClick={() => open(NEW)}>
             <Icon name="Plus" className="size-5 shrink-0 p-0.5 text-muted-foreground" />
-            New channel
+            <span className="md:text-muted-foreground">New channel</span>
           </Row>
         </li>
       </ul>
-      <Row active={selectedId === "tasks" && !view} onClick={() => open("tasks")}>
+      <Row active={selectedId === "tasks" && (!view || view === "everything")} onClick={() => open("tasks")}>
         <Icon name="ListTodo" className="size-5 shrink-0 p-0.5 text-muted-foreground" />
-        All tasks
+        <span className="flex-1">All tasks</span>
+        {count(waiting)}
       </Row>
       {archived.length > 0 && (
         <details>

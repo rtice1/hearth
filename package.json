@@ -18,6 +18,7 @@
   },
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.343",
+    "@radix-ui/react-dropdown-menu": "^2.3.3",
     "@radix-ui/react-select": "^2.4.2",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",

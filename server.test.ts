@@ -45,7 +45,7 @@ async function setup() {
     if (method === "createTask") {
       const id = `t${tracker.size + 1}`;
       const prefix = projects.find((p) => p.id === input.projectId).prefix;
-      tracker.set(id, { ...input, id, key: `${prefix}-${tracker.size + 1}`, createdAt: new Date().toISOString() });
+      tracker.set(id, { ...input, id, key: `${prefix}-${tracker.size + 1}`, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
       return { ok: true, task: tracker.get(id) };
     }
     if (method === "listTasks") return { tasks: [...tracker.values()] };
@@ -359,6 +359,18 @@ test("a task chat can finish its task but never start one", async () => {
   // Asking for the same thing again later is a new task.
   await t.tool("create_task", job, "thr_1");
   expect(t.tracker.size).toBe(2);
+});
+
+test("a task added by hand is handed to the channel's chat, and waits its turn there", async () => {
+  const t = await setup();
+  await t.create();
+  const channel = (await t.channels()).find((c: any) => c.kind === "channel")!;
+  await t.call("add_task", { channelId: channel.id, text: "Compare trains" });
+  expect(t.send).toHaveBeenLastCalledWith({
+    threadId: channel.threadId,
+    mode: "queue-if-active",
+    input: [{ type: "text", text: "Start this as a task: Compare trains", mentions: [] }],
+  });
 });
 
 test("only the user closes a task, and an agent cannot reopen it", async () => {

@@ -51,7 +51,7 @@ export const taskViewSchema = z.object({
   summary: z.string().nullable(),
   error: z.string().nullable(),
   threadId: z.string().nullable(),
-  createdAt: z.number(),
+  updatedAt: z.number(),
 });
 export type TaskView = z.infer<typeof taskViewSchema>;
 
@@ -84,6 +84,8 @@ export const rpcContract = defineRpcContract({
   start_chat: { input: idInput, output: z.null() },
   refresh_chat: { input: idInput, output: z.null() },
   tasks: { input: z.null(), output: z.object({ tasks: z.array(taskViewSchema) }) },
+  // The channel's agent starts it, so it writes the title and what "done" means.
+  add_task: { input: z.object({ channelId: z.string(), text: z.string().trim().min(1).max(20000) }), output: z.null() },
   task_action: { input: idInput.extend({ action: z.enum(["done", "cancel", "retry"]) }), output: z.null() },
   // Null turns channel summaries off.
   summary_settings: { input: z.null(), output: z.object({ model: summaryChoice, error: z.string().nullable() }) },

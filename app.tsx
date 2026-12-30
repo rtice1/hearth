@@ -1,21 +1,29 @@
-import { Children, useCallback, useEffect, useState, type ReactNode } from "react";
+import { Children, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import {
   definePluginApp,
-  ThreadChat,
   useBbNavigate,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { ListLoadingPlaceholder } from "@/components/ui/list-loading-placeholder";
 import { SettingsRowList, SettingsSection, SettingsWithControl } from "@/components/ui/settings-section";
 import { Textarea } from "@/components/ui/textarea";
 import { ChannelsSidebar, isBlocked, NEW, PANEL, useChannels } from "./app-sidebar";
-import { TaskChat, TaskList, useTasks } from "./app-tasks";
+import { cn } from "@/lib/utils";
+import { TaskList, TaskPage, useTasks } from "./app-tasks";
+import { ChatView } from "./chat-view";
 import type { ChannelView, rpcContract, Settings } from "./contract";
 import { CHANNEL_ICONS } from "./icons";
-import { Bar, ChannelIcon, messageOf, PickerRow, Problem, Row, SectionLabel, TOUCH, type Choice } from "./ui";
+import { Bar, ChannelIcon, Count, IconButton, messageOf, PickerRow, Problem, Row, SectionLabel, TOUCH, type Choice } from "./ui";
 
 const PERMISSIONS = {
   "accept-edits": "Accept edits, ask for the rest",
@@ -63,9 +71,7 @@ function Chat({ channel, openSettings }: { channel: ChannelView; openSettings: (
           </Bar>
         )}
         {channel.error && <Bar><Problem>{channel.error}</Problem></Bar>}
-        <div className="min-h-0 flex-1">
-          <ThreadChat key={channel.threadId} threadId={channel.threadId} />
-        </div>
+        <ChatView threadId={channel.threadId} />
       </>
     );
 
@@ -171,8 +177,16 @@ function SummarySettings({ providers }: { providers: Provider[] }) {
   );
 }
 
-function SettingsForm({ channel, onSaved, refetch }: {
+const COLORS = {
+  Terracotta: "#d9693f", Pink: "#e0528b", Amber: "#e0a13a", Green: "#4d9e4f", Teal: "#10b981",
+  Blue: "#3b82f6", Violet: "#6d5ae0", Slate: "#64748b",
+};
+const PICKED = "aria-pressed:ring-2 aria-pressed:ring-foreground";
+
+function SettingsForm({ channel, defaults, onSaved, refetch }: {
   channel: ChannelView | null;
+  /** A new channel starts with this one's agent. */
+  defaults?: ChannelView;
   onSaved: (id: string) => void;
   refetch: () => void;
 }) {
@@ -181,11 +195,11 @@ function SettingsForm({ channel, onSaved, refetch }: {
   const [form, setForm] = useState({
     name: channel?.name ?? "",
     purpose: channel?.purpose ?? "",
-    color: channel?.color ?? "#3b82f6",
+    color: channel?.color ?? COLORS.Blue,
     icon: channel?.icon ?? ("MessageSquare" as Settings["icon"]),
-    providerId: channel?.providerId ?? "",
-    model: channel?.model ?? "",
-    reasoningLevel: channel?.reasoningLevel ?? "",
+    providerId: (channel ?? defaults)?.providerId ?? "",
+    model: (channel ?? defaults)?.model ?? "",
+    reasoningLevel: (channel ?? defaults)?.reasoningLevel ?? "",
     permissionMode: channel?.permissionMode ?? "",
     projectId: channel?.projectId ?? "proj_personal",
     machineId: channel?.machineId ?? "",
@@ -204,7 +218,12 @@ function SettingsForm({ channel, onSaved, refetch }: {
   useEffect(() => {
     let current = true;
     rpc.call("options", { machineId }).then(
-      (next) => current && setOptions(next),
+      (next) => {
+        if (!current) return;
+        setOptions(next);
+        // Permissions are not taken from Everything. bb lists modes from most to least careful.
+        setForm((f) => (f.permissionMode ? f : { ...f, permissionMode: next.providers.find((p) => p.id === f.providerId)?.permissionModes[0] ?? "" }));
+      },
       (cause) => current && setError(messageOf(cause)),
     );
     return () => void (current = false);
@@ -254,6 +273,58 @@ function SettingsForm({ channel, onSaved, refetch }: {
   const provider = options.providers.find((p) => p.id === form.providerId);
   const model = models?.find((m) => m.id === form.model);
   const isEverything = channel?.kind === "everything";
+  const agent = (
+      <SettingsSection title="Agent">
+        <Rows>
+          <PickerRow
+            label="Agent"
+            value={form.providerId}
+            options={options.providers}
+            onChange={(providerId) => {
+              const modes = options.providers.find((p) => p.id === providerId)?.permissionModes ?? [];
+              // bb lists modes from most to least careful.
+              set({ providerId, model: "", reasoningLevel: "", permissionMode: modes[0] ?? "" });
+            }}
+          />
+          <PickerRow
+            label="Model"
+            placeholder={form.providerId && !models && !error ? "Loading" : "Choose"}
+            value={form.model}
+            options={models ?? []}
+            disabled={!models}
+            onChange={(id) => set({ model: id, reasoningLevel: models?.find((m) => m.id === id)?.defaultLevel ?? "" })}
+          />
+          <PickerRow
+            label="Reasoning"
+            value={form.reasoningLevel}
+            options={model?.levels ?? []}
+            disabled={!model}
+            onChange={(reasoningLevel) => set({ reasoningLevel })}
+          />
+          <PickerRow
+            label="Permissions"
+            description={
+              provider?.permissionModes.join() === "full"
+                ? `${provider.name} has no approval mode. It can run commands and change files without asking.`
+                : undefined
+            }
+            value={form.permissionMode}
+            options={(provider?.permissionModes ?? []).map((id) => ({ id, name: PERMISSIONS[id] }))}
+            disabled={!provider}
+            onChange={(permissionMode) => set({ permissionMode: permissionMode as Settings["permissionMode"] })}
+          />
+          <PickerRow label="Project" value={form.projectId} options={options.projects} onChange={(projectId) => set({ projectId })} />
+          {options.machines.length > 1 && (
+            <PickerRow
+              label="Machine"
+              value={form.machineId || "any"}
+              options={[{ id: "any", name: "Default" }, ...options.machines]}
+              onChange={(id) => set({ machineId: id === "any" ? "" : id })}
+            />
+          )}
+        </Rows>
+      </SettingsSection>
+  );
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-3xl space-y-6 p-4 md:p-5">
@@ -264,6 +335,7 @@ function SettingsForm({ channel, onSaved, refetch }: {
             void save(false);
           }}
         >
+          <ChannelIcon channel={form} className="mx-auto size-14" />
           <SettingsSection title={isEverything ? "Appearance" : "Channel"}>
             <Rows>
               {!isEverything && (
@@ -301,7 +373,7 @@ function SettingsForm({ channel, onSaved, refetch }: {
                         size="icon"
                         aria-label={icon.replace(/\d+$/, "").replace(/(?<=[a-z])(?=[A-Z])/g, " ")}
                         aria-pressed={form.icon === icon}
-                        className="max-md:pointer-coarse:size-11"
+                        className={cn("max-md:pointer-coarse:size-11", PICKED)}
                         onClick={() => set({ icon })}
                       >
                         <ChannelIcon channel={{ icon, color: form.color }} />
@@ -310,67 +382,46 @@ function SettingsForm({ channel, onSaved, refetch }: {
                   </div>
                 </SettingsWithControl>
               )}
-              <SettingsWithControl label="Color" controlPlacement="trailing">
-                <Input
-                  type="color"
-                  aria-label="Color"
-                  className={`w-14 cursor-pointer px-1 ${TOUCH}`}
-                  value={form.color}
-                  onChange={(e) => set({ color: e.target.value })}
-                />
+              <SettingsWithControl label="Color" controlPlacement="below">
+                <div role="group" aria-label="Color" className="flex flex-wrap items-center gap-2">
+                  {Object.entries(COLORS).map(([name, color]) => (
+                    <button
+                      key={color}
+                      type="button"
+                      aria-label={name}
+                      aria-pressed={form.color.toLowerCase() === color}
+                      className={cn("size-7 cursor-pointer rounded-full ring-offset-2 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:pointer-coarse:size-11", PICKED)}
+                      style={{ backgroundColor: color }}
+                      onClick={() => set({ color })}
+                    />
+                  ))}
+                  <Input
+                    type="color"
+                    aria-label="Custom color"
+                    className={`w-14 cursor-pointer px-1 ${TOUCH}`}
+                    value={form.color}
+                    onChange={(e) => set({ color: e.target.value })}
+                  />
+                </div>
               </SettingsWithControl>
             </Rows>
           </SettingsSection>
-          <SettingsSection title="Agent">
-            <Rows>
-              <PickerRow
-                label="Agent"
-                value={form.providerId}
-                options={options.providers}
-                onChange={(providerId) => {
-                  const modes = options.providers.find((p) => p.id === providerId)?.permissionModes ?? [];
-                  // bb lists modes from most to least careful.
-                  set({ providerId, model: "", reasoningLevel: "", permissionMode: modes[0] ?? "" });
-                }}
-              />
-              <PickerRow
-                label="Model"
-                placeholder={form.providerId && !models && !error ? "Loading" : "Choose"}
-                value={form.model}
-                options={models ?? []}
-                disabled={!models}
-                onChange={(id) => set({ model: id, reasoningLevel: models?.find((m) => m.id === id)?.defaultLevel ?? "" })}
-              />
-              <PickerRow
-                label="Reasoning"
-                value={form.reasoningLevel}
-                options={model?.levels ?? []}
-                disabled={!model}
-                onChange={(reasoningLevel) => set({ reasoningLevel })}
-              />
-              <PickerRow
-                label="Permissions"
-                description={
-                  provider?.permissionModes.join() === "full"
-                    ? `${provider.name} has no approval mode. It can run commands and change files without asking.`
-                    : undefined
-                }
-                value={form.permissionMode}
-                options={(provider?.permissionModes ?? []).map((id) => ({ id, name: PERMISSIONS[id] }))}
-                disabled={!provider}
-                onChange={(permissionMode) => set({ permissionMode: permissionMode as Settings["permissionMode"] })}
-              />
-              <PickerRow label="Project" value={form.projectId} options={options.projects} onChange={(projectId) => set({ projectId })} />
-              {options.machines.length > 1 && (
-                <PickerRow
-                  label="Machine"
-                  value={form.machineId || "any"}
-                  options={[{ id: "any", name: "Default" }, ...options.machines]}
-                  onChange={(id) => set({ machineId: id === "any" ? "" : id })}
-                />
-              )}
-            </Rows>
-          </SettingsSection>
+          {channel ? (
+            agent
+          ) : (
+            <details open={!defaults?.providerId} className="group">
+              <summary className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm hover:bg-state-hover max-md:pointer-coarse:min-h-11">
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium">Agent</span>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {[provider?.name, model?.name ?? form.model, PERMISSIONS[form.permissionMode as Settings["permissionMode"]]].filter(Boolean).join(" \u00b7 ") || "Choose one"}
+                  </span>
+                </span>
+                <Icon name="ChevronRight" className="size-4 text-muted-foreground group-open:rotate-90" />
+              </summary>
+              <div className="pt-3">{agent}</div>
+            </details>
+          )}
 
           {error && <Problem>{error}</Problem>}
           {confirming ? (
@@ -387,7 +438,7 @@ function SettingsForm({ channel, onSaved, refetch }: {
             </div>
           ) : (
             <div className="flex flex-wrap gap-2">
-              <Button type="submit" className={TOUCH} disabled={pending || !form.model}>
+              <Button type="submit" className={TOUCH} disabled={pending || !form.model || !form.permissionMode}>
                 {pending ? "Saving" : channel ? "Save" : "Create channel"}
               </Button>
               {channel?.threadId && (
@@ -401,31 +452,6 @@ function SettingsForm({ channel, onSaved, refetch }: {
 
         {isEverything && <SummarySettings providers={options.providers} />}
 
-        {channel && !isEverything && (
-          <SettingsSection title="Manage">
-            <div className="flex flex-wrap gap-2">
-              {!channel.archived && (
-                <>
-                  <Button size="sm" variant="outline" className={TOUCH} disabled={pending} onClick={() => run(() => rpc.call("move", { id: channel.id, by: -1 }))}>
-                    Move up
-                  </Button>
-                  <Button size="sm" variant="outline" className={TOUCH} disabled={pending} onClick={() => run(() => rpc.call("move", { id: channel.id, by: 1 }))}>
-                    Move down
-                  </Button>
-                </>
-              )}
-              <Button
-                size="sm"
-                variant="outline"
-                className={TOUCH}
-                disabled={pending}
-                onClick={() => run(() => rpc.call("archive", { id: channel.id, archived: !channel.archived }))}
-              >
-                {channel.archived ? "Restore channel" : "Archive channel"}
-              </Button>
-            </div>
-          </SettingsSection>
-        )}
         {channel && channel.pastChats.length > 0 && (
           <section>
             <SectionLabel>Past chats</SectionLabel>
@@ -445,91 +471,177 @@ function SettingsForm({ channel, onSaved, refetch }: {
 
 const TASKS_OPEN = "channels:tasks-open";
 
+/** The channel's name, which opens its menu. */
+function ChannelMenu({ channel, openSettings, onError, refetch }: {
+  channel: ChannelView;
+  openSettings: () => void;
+  onError: (error: string | null) => void;
+  refetch: () => void;
+}) {
+  const rpc = useRpc<typeof rpcContract>();
+  const run = (work: Promise<unknown>) => {
+    onError(null);
+    work.then(refetch, (cause) => onError(messageOf(cause)));
+  };
+  const { id, archived } = channel;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="sm" className={cn("min-w-0 max-w-full gap-2 px-2", TOUCH)}>
+          <ChannelIcon channel={channel} />
+          <span className="truncate">{channel.name}</span>
+          <Icon name="ChevronDown" className="size-4 text-muted-foreground" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        <DropdownMenuItem onSelect={openSettings}>Settings</DropdownMenuItem>
+        {channel.kind === "channel" && (
+          <>
+            {!archived && (
+              <>
+                <DropdownMenuItem onSelect={() => run(rpc.call("move", { id, by: -1 }))}>Move up</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => run(rpc.call("move", { id, by: 1 }))}>Move down</DropdownMenuItem>
+              </>
+            )}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => run(rpc.call("archive", { id, archived: !archived }))}>
+              {archived ? "Restore channel" : "Archive channel"}
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** Switches between a channel's chat and its tasks where there is no room for both. Hidden while a phone's keyboard is up. */
+function TabBar({ tab, waiting, open }: { tab: "chat" | "tasks"; waiting: number; open: (tab: "chat" | "tasks") => void }) {
+  return (
+    <nav
+      aria-label="Chat and tasks"
+      className="flex shrink-0 justify-center pb-2 pt-1 pointer-coarse:group-has-[:is(input,textarea,[contenteditable=true]):focus]/page:hidden @4xl:hidden"
+    >
+      <div className="flex gap-1 rounded-full border border-border bg-card p-1">
+        {([["chat", "MessageSquare", "Chat"], ["tasks", "ListTodo", "Tasks"]] as const).map(([each, icon, label]) => (
+          <button
+            key={each}
+            type="button"
+            aria-current={tab === each ? "page" : undefined}
+            className={cn(
+              "flex h-11 min-w-24 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              tab === each ? "bg-sidebar-accent text-foreground" : "text-muted-foreground hover:bg-state-hover",
+            )}
+            onClick={() => open(each)}
+          >
+            <Icon name={icon} className="size-5" />
+            {label}
+            {each === "tasks" && <Count value={waiting} label={(n) => `${n} waiting for you`} />}
+          </button>
+        ))}
+      </div>
+    </nav>
+  );
+}
+
 /** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "new", "tasks", "tasks/<channel id>", "task/<id>". */
 function ChannelsPanel({ subPath }: { subPath: string }) {
   const navigate = useBbNavigate();
   const { channels, error, refetch } = useChannels(subPath);
   const tasks = useTasks(subPath);
   const [showTasks, setShowTasks] = useState(() => localStorage.getItem(TASKS_OPEN) !== "no");
+  const [menuError, setMenuError] = useState<string | null>(null);
+  useEffect(() => setMenuError(null), [subPath]);
   const [id = "", view = ""] = subPath.split("/");
   const open = (next: string) => navigate.toPluginPanel(PANEL, { subPath: next });
   // Replace, so the system Back gesture does not reopen the page just closed.
   const back = (to: string) => navigate.toPluginPanel(PANEL, { subPath: to, replace: true });
 
-  if (!channels)
+  const everything = channels?.find((c) => c.kind === "everything");
+  if (!channels || !everything)
     return error ? <div className="p-4"><Problem>{error}</Problem></div> : <ListLoadingPlaceholder label="Loading channels" />;
-  const find = (each: string) => channels.find((c) => c.id === each);
   const creating = id === NEW;
   const task = id === "task" ? tasks.tasks?.find((t) => t.id === view) : undefined;
-  // An unknown address opens Everything, like an empty one. A task still loading is not unknown.
+  // A task still loading, or gone, shows the list instead.
   const onTasks = id === "tasks" || (id === "task" && !task);
-  const channel = creating || onTasks ? undefined : (find(task?.channelId ?? id) ?? find("everything"));
-  const settings = creating || (!task && !!channel && view === "settings");
-  const chatting = !!channel && !settings && !task;
-  // Everything shows every channel's tasks.
-  const listed = onTasks ? (find(view)?.id ?? null) : channel?.kind === "channel" ? channel.id : null;
-  const active = tasks.tasks?.filter((t) => (!listed || t.channelId === listed) && t.state !== "done" && t.state !== "canceled").length ?? 0;
-  const title = task ? task.title : onTasks ? (listed ? `${find(listed)!.name} tasks` : "All tasks") : (channel?.name ?? "New channel");
-  const backTo = task ? `tasks/${task.channelId}` : settings && channel ? channel.id : onTasks ? listed : null;
+  // An unknown address opens Everything, like an empty one.
+  const channel = channels.find((c) => c.id === (task?.channelId ?? (onTasks ? view : id))) ?? everything;
+  const settings = creating || (!task && !onTasks && view === "settings");
+  const chatting = !settings && !task && !onTasks;
+  const all = channel.kind === "everything";
+  const title = task ? task.title : creating ? "New channel" : onTasks ? (all ? "All tasks" : `${channel.name} tasks`) : channel.name;
+  const waiting = tasks.waiting.filter((t) => all || t.channelId === channel.id).length;
+  const openSettings = () => open(`${channel.id}/settings`);
   const list = (
     <TaskList
-      key={listed}
+      key={channel.id}
       tasks={tasks.tasks}
       error={tasks.error}
       channels={channels}
-      channelId={listed}
+      channel={channel}
       selectedId={task?.id}
       open={open}
     />
   );
-  const toggle = () => {
-    localStorage.setItem(TASKS_OPEN, showTasks ? "no" : "yes");
-    setShowTasks(!showTasks);
-  };
+  const toggle = (
+    <IconButton
+      icon="ListTodo"
+      label={showTasks ? "Hide tasks" : "Show tasks"}
+      className="hidden @4xl:inline-flex"
+      onClick={() => {
+        localStorage.setItem(TASKS_OPEN, showTasks ? "no" : "yes");
+        setShowTasks(!showTasks);
+      }}
+    />
+  );
   return (
-    <div className="@container h-full min-h-0">
+    <div className="@container h-full min-h-0" style={{ "--channel": channel.color } as CSSProperties}>
       <div className="flex h-full min-h-0">
-        <section aria-label={title} className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-2 @3xl:px-4">
-            {backTo && <IconButton icon="ChevronLeft" label="Back" onClick={() => back(backTo)} />}
-            {channel && <ChannelIcon channel={channel} className="ml-1" />}
-            <h2 className="min-w-0 flex-1 truncate text-sm font-medium">{title}</h2>
-            {chatting && <IconButton icon="Settings" label="Settings" onClick={() => open(`${channel.id}/settings`)} />}
-            {(chatting || task) && (
-              <IconButton
-                icon="PanelRight"
-                label={showTasks ? "Hide tasks" : "Show tasks"}
-                className="hidden @4xl:inline-flex"
-                onClick={toggle}
-              />
-            )}
-          </header>
-          {chatting && active > 0 && (
-            <button
-              type="button"
-              className="flex min-h-11 cursor-pointer items-center gap-2 border-b border-border px-4 text-sm hover:bg-state-hover @4xl:hidden"
-              onClick={() => open(listed ? `tasks/${listed}` : "tasks")}
-            >
-              <Icon name="ListTodo" className="size-4 text-muted-foreground" />
-              <span className="flex-1 text-left">{active === 1 ? "1 task" : `${active} tasks`}</span>
-              <span className="text-muted-foreground">See all</span>
-              <Icon name="ChevronRight" className="size-4 text-muted-foreground" />
-            </button>
-          )}
-          {error && <Bar><Problem>{error}</Problem></Bar>}
+        <section aria-label={title} className="group/page flex min-h-0 min-w-0 flex-1 flex-col">
           {task ? (
-            <TaskChat key={task.id} task={task} refetch={tasks.refetch} />
-          ) : onTasks ? (
-            list
-          ) : settings ? (
-            <SettingsForm key={channel?.id ?? NEW} channel={channel ?? null} onSaved={back} refetch={refetch} />
+            <TaskPage key={task.id} task={task} onBack={() => back(`tasks/${task.channelId}`)} extra={toggle} refetch={tasks.refetch} />
           ) : (
-            channel && <Chat key={channel.id} channel={channel} openSettings={() => open(`${channel.id}/settings`)} />
+            <>
+              <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-2 @3xl:px-4">
+                {settings && <IconButton icon="ChevronLeft" label="Back" onClick={() => back(creating ? "" : channel.id)} />}
+                <h2 className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium">
+                  {chatting ? (
+                    <ChannelMenu channel={channel} openSettings={openSettings} onError={setMenuError} refetch={refetch} />
+                  ) : (
+                    <>
+                      {!creating && !(onTasks && all) && <ChannelIcon channel={channel} className="ml-1" />}
+                      <span className="truncate">{title}</span>
+                    </>
+                  )}
+                </h2>
+                {chatting && toggle}
+              </header>
+              {(menuError ?? error) && <Bar><Problem>{menuError ?? error}</Problem></Bar>}
+              {onTasks ? (
+                list
+              ) : settings ? (
+                <SettingsForm
+                  key={creating ? NEW : channel.id}
+                  channel={creating ? null : channel}
+                  defaults={everything}
+                  onSaved={back}
+                  refetch={refetch}
+                />
+              ) : (
+                <Chat key={channel.id} channel={channel} openSettings={openSettings} />
+              )}
+              {!settings && (
+                <TabBar
+                  tab={onTasks ? "tasks" : "chat"}
+                  waiting={waiting}
+                  open={(tab) => back(tab === "chat" ? channel.id : `tasks/${channel.id}`)}
+                />
+              )}
+            </>
           )}
         </section>
         {(chatting || task) && showTasks && (
           <aside aria-label="Tasks" className="hidden w-80 shrink-0 flex-col border-l border-border @4xl:flex">
-            <header className="flex h-11 shrink-0 items-center border-b border-border px-5">
+            <header className={cn("flex shrink-0 items-center border-b border-border px-5", task ? "h-14" : "h-11")}>
               <h2 className="text-sm font-medium">Tasks</h2>
             </header>
             {list}
@@ -537,20 +649,6 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
         )}
       </div>
     </div>
-  );
-}
-
-function IconButton({ icon, label, className = "", onClick }: { icon: string; label: string; className?: string; onClick: () => void }) {
-  return (
-    <Button
-      variant="ghost"
-      size="icon"
-      aria-label={label}
-      className={`size-7 shrink-0 text-muted-foreground max-md:pointer-coarse:size-11 ${className}`}
-      onClick={onClick}
-    >
-      <Icon name={icon} />
-    </Button>
   );
 }
 

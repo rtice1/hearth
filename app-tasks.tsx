@@ -1,12 +1,20 @@
-import { useCallback, useEffect, useState } from "react";
-import { ThreadChat, useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
 import type { ChannelView, rpcContract, TaskView } from "./contract";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { EmptyStatePanel } from "@/components/ui/empty-state";
 import { ListLoadingPlaceholder } from "@/components/ui/list-loading-placeholder";
 import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { Bar, messageOf, Problem, Row, Spinner, TOUCH } from "./ui";
+import { ChatView } from "./chat-view";
+import { Bar, IconButton, messageOf, Problem, Row, Spinner, TOUCH } from "./ui";
 
 // In the order they are listed: what needs the user comes first.
 const STATES: Record<TaskView["state"], string> = {
@@ -42,92 +50,149 @@ export function useTasks(subPath: string) {
   return { tasks, error, refetch, waiting };
 }
 
-const LOOK: Record<Exclude<TaskView["state"], "working">, { icon: string; color: string }> = {
-  "needs-input": { icon: "CircleQuestion", color: "text-attention" },
-  review: { icon: "CircleCheck", color: "text-success" },
-  failed: { icon: "AlertCircle", color: "text-destructive-text" },
-  stopped: { icon: "Pause", color: "text-attention" },
-  done: { icon: "Check", color: "text-muted-foreground" },
-  canceled: { icon: "CircleX", color: "text-muted-foreground" },
+const TONE: Partial<Record<TaskView["state"], string>> = {
+  "needs-input": "text-attention",
+  review: "text-success",
+  failed: "text-destructive-text",
+};
+// Rings, like a progress circle: nearly closed when it is ready, dotted when nothing is happening.
+const RING: Partial<Record<TaskView["state"], string>> = {
+  review: "border-2 border-success border-r-transparent -rotate-45",
+  stopped: "border-2 border-dotted border-muted-foreground",
+};
+const ICON: Partial<Record<TaskView["state"], string>> = {
+  "needs-input": "CircleQuestion",
+  failed: "AlertCircle",
+  done: "CircleCheck",
+  canceled: "CircleX",
 };
 
 function StateIcon({ state }: { state: TaskView["state"] }) {
-  return (
-    <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-surface-recessed">
-      {state === "working" ? (
-        <Spinner label={STATES.working} />
-      ) : (
-        <Icon name={LOOK[state].icon} aria-hidden="true" className={cn("size-4", LOOK[state].color)} />
-      )}
-    </span>
-  );
+  if (state === "working") return <Spinner label={STATES.working} />;
+  if (RING[state]) return <span aria-hidden="true" className={cn("size-4 shrink-0 rounded-full", RING[state])} />;
+  return <Icon name={ICON[state]!} aria-hidden="true" className={cn("size-4 shrink-0", TONE[state] ?? "text-muted-foreground")} />;
+}
+
+function ago(time: number) {
+  const minutes = Math.floor((Date.now() - time) / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  return minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
 }
 
 const TABS = ["Active", "Resolved"] as const;
 
-/** One channel's tasks, or everyone's when `channelId` is null. */
-export function TaskList({ tasks, error, channels, channelId, selectedId, open }: {
+/** One channel's tasks, or everyone's when `channel` is Everything. */
+export function TaskList({ tasks, error, channels, channel, selectedId, open }: {
   tasks: TaskView[] | null;
   error: string | null;
   channels: ChannelView[];
-  channelId: string | null;
+  channel: ChannelView;
   selectedId?: string;
   open: (subPath: string) => void;
 }) {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Active");
+  const all = channel.kind === "everything";
   const nameOf = (id: string) => channels.find((c) => c.id === id)?.name;
-  const shown = tasks?.filter((t) => (!channelId || t.channelId === channelId) && isClosed(t) === (tab === "Resolved")) ?? [];
+  const shown = (tasks ?? [])
+    .filter((t) => (all || t.channelId === channel.id) && isClosed(t) === (tab === "Resolved"))
+    .sort((a, b) => (tab === "Active" ? ORDER.indexOf(a.state) - ORDER.indexOf(b.state) : 0) || b.updatedAt - a.updatedAt);
   return (
-    <div className="mx-auto min-h-0 w-full max-w-3xl flex-1 space-y-4 overflow-y-auto p-3">
-      <div className="flex gap-1">
+    <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
+      <div className="flex gap-1 px-3 pt-3">
         {TABS.map((each) => (
-          <Button key={each} size="sm" variant="ghost" className={TOUCH} aria-pressed={tab === each} onClick={() => setTab(each)}>
+          <Button key={each} size="sm" variant="ghost" className={cn("rounded-full", TOUCH)} aria-pressed={tab === each} onClick={() => setTab(each)}>
             {each}
           </Button>
         ))}
       </div>
-      {error && <Problem>{error}</Problem>}
-      {!tasks && !error && <ListLoadingPlaceholder label="Loading tasks" />}
-      {tasks && !error && shown.length === 0 && (
-        <EmptyStatePanel>
-          {tab === "Active" ? "Nothing in progress. Ask for something bigger than a quick question and it starts here." : "Finished tasks appear here."}
-        </EmptyStatePanel>
-      )}
-      {ORDER.map((state) => {
-        const group = shown.filter((t) => t.state === state);
-        return (
-          group.length > 0 && (
-            <section key={state} aria-label={STATES[state]}>
-              <h3 className="px-2 pb-1 text-xs font-medium">
-                {STATES[state]} <span className="text-muted-foreground">{group.length}</span>
-              </h3>
-              <ul className="space-y-0.5">
-                {group.map((task) => {
-                  const note = task.error ?? task.summary;
-                  return (
-                    <li key={task.id}>
-                      <Row active={task.id === selectedId} onClick={() => open(`task/${task.id}`)}>
-                        <StateIcon state={task.state} />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate">{task.title}</span>
-                          <span className="block truncate text-xs text-muted-foreground">
-                            {[!channelId && nameOf(task.channelId), task.key, note].filter(Boolean).join(" \u00b7 ")}
-                          </span>
-                        </span>
-                      </Row>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          )
-        );
-      })}
+      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+        {error && <Problem>{error}</Problem>}
+        {!tasks && !error && <ListLoadingPlaceholder label="Loading tasks" />}
+        {tasks && !error && shown.length === 0 && (
+          <EmptyStatePanel>
+            {tab === "Active" ? "Nothing in progress. Add a task below, or ask for one in the chat." : "Finished tasks appear here."}
+          </EmptyStatePanel>
+        )}
+        <ul className="space-y-1">
+          {shown.map((task) => {
+            const note = [all && nameOf(task.channelId), task.error ?? task.summary].filter(Boolean).join(" \u00b7 ");
+            return (
+              <li key={task.id}>
+                <Row active={task.id === selectedId} onClick={() => open(`task/${task.id}`)}>
+                  <span className="flex h-5 items-center self-start">
+                    <StateIcon state={task.state} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex gap-2">
+                      <span className="line-clamp-2 min-w-0 flex-1">{task.title}</span>
+                      <time dateTime={new Date(task.updatedAt).toISOString()} className="shrink-0 text-xs leading-5 text-muted-foreground">
+                        {ago(task.updatedAt)}
+                      </time>
+                    </span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      <span className={TONE[task.state]}>{STATES[task.state]}</span>
+                      {note && ` \u00b7 ${note}`}
+                    </span>
+                  </span>
+                </Row>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+      {!channel.archived && <AddTask channel={channel} />}
     </div>
   );
 }
 
-export function TaskChat({ task, refetch }: { task: TaskView; refetch: () => void }) {
+function AddTask({ channel }: { channel: ChannelView }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [text, setText] = useState("");
+  const [pending, setPending] = useState(false);
+  const [note, setNote] = useState<{ sent: boolean; text: string } | null>(null);
+  const add = async () => {
+    setPending(true);
+    setNote(null);
+    try {
+      await rpc.call("add_task", { channelId: channel.id, text });
+      setText("");
+      setNote({ sent: true, text: `Sent to ${channel.name}. It shows up here once the agent starts it.` });
+    } catch (cause) {
+      setNote({ sent: false, text: messageOf(cause) });
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <form
+      className="space-y-2 p-3 pt-0"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (text.trim() && !pending) void add();
+      }}
+    >
+      {note && (note.sent ? <p role="status" className="px-2 text-xs text-muted-foreground">{note.text}</p> : <Problem>{note.text}</Problem>)}
+      <div className="relative">
+        <Input
+          aria-label="Add a task"
+          placeholder="Add a task"
+          className="h-11 rounded-full pl-4 pr-12"
+          value={text}
+          maxLength={20000}
+          onChange={(e) => setText(e.target.value)}
+        />
+        {text.trim() && (
+          <Button type="submit" size="icon" aria-label="Send" disabled={pending} className="absolute right-1 top-1 size-9 rounded-full">
+            <Icon name="Plus" />
+          </Button>
+        )}
+      </div>
+    </form>
+  );
+}
+
+export function TaskPage({ task, onBack, extra, refetch }: { task: TaskView; onBack: () => void; extra: ReactNode; refetch: () => void }) {
   const rpc = useRpc<typeof rpcContract>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -144,35 +209,56 @@ export function TaskChat({ task, refetch }: { task: TaskView; refetch: () => voi
     }
   };
   const settled = !["working", "needs-input"].includes(task.state);
+  const failed = task.state === "failed" || !!task.error;
+  const problem = error ?? task.error;
   return (
     <>
-      <Bar>
-        <StateIcon state={task.state} />
-        <span>{STATES[task.state]}</span>
-        <span className="flex-1" />
-        {!isClosed(task) && (
-          <>
-            {(task.state === "failed" || task.error) && (
-              <Button size="sm" className={TOUCH} disabled={pending} onClick={() => void act("retry")}>
-                Try again
-              </Button>
-            )}
-            {settled && task.threadId && (
-              <Button size="sm" className={TOUCH} variant={task.state === "review" ? "default" : "outline"} disabled={pending} onClick={() => void act("done")}>
-                Mark done
-              </Button>
-            )}
-            <Button size="sm" className={TOUCH} variant="outline" disabled={pending} onClick={() => void act("cancel")}>
-              Cancel task
-            </Button>
-          </>
-        )}
-        {(error ?? task.error) && <Problem>{error ?? task.error}</Problem>}
-      </Bar>
-      {task.threadId ? (
-        <div className="min-h-0 flex-1">
-          <ThreadChat threadId={task.threadId} />
+      <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border px-2 @3xl:px-4">
+        <IconButton icon="ChevronLeft" label="Back" onClick={onBack} />
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate text-sm font-medium">{task.title}</h2>
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span className={cn("shrink-0", TONE[task.state])}>{STATES[task.state]}</span>
+            <span className="truncate">{task.key}</span>
+          </p>
         </div>
+        {!isClosed(task) && settled && task.threadId && (
+          <Button
+            size="sm"
+            aria-label="Mark done"
+            className={cn("rounded-full max-md:pointer-coarse:w-11", TOUCH)}
+            variant={task.state === "review" ? "default" : "outline"}
+            disabled={pending} onClick={() => void act("done")}>
+            <Icon name="Check" />
+            <span className="max-md:pointer-coarse:hidden">Mark done</span>
+          </Button>
+        )}
+        {!isClosed(task) && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" aria-label="Task actions" disabled={pending} className="size-7 shrink-0 text-muted-foreground max-md:pointer-coarse:size-11">
+                <Icon name="MoreHorizontal" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => void act("cancel")}>Cancel task</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        {extra}
+      </header>
+      {(problem || (failed && !isClosed(task))) && (
+        <Bar>
+          <div className="min-w-0 flex-1">{problem ? <Problem>{problem}</Problem> : "This task stopped with an error."}</div>
+          {failed && !isClosed(task) && (
+            <Button size="sm" className={TOUCH} disabled={pending} onClick={() => void act("retry")}>
+              Try again
+            </Button>
+          )}
+        </Bar>
+      )}
+      {task.threadId ? (
+        <ChatView threadId={task.threadId} />
       ) : (
         <p className="m-auto max-w-sm p-4 text-center text-sm text-muted-foreground">
           {task.summary ?? "This task has no chat."}

@@ -13,7 +13,7 @@ const channel = {
 const everything = { ...channel, id: "everything", kind: "everything", name: "Everything", purpose: "", status: "idle", summary: null };
 const task = {
   id: "k1", key: "TRAVEL-1", title: "Compare trains", channelId: "c1", state: "review",
-  summary: "Done", error: null, threadId: "thr_9", createdAt: 1,
+  summary: "Done", error: null, threadId: "thr_9", updatedAt: 1,
 };
 const actions: unknown[] = [];
 const render = (subPath: string, save?: (input: any) => unknown, component = app.navPanels[0]!.component) =>
@@ -22,6 +22,8 @@ const render = (subPath: string, save?: (input: any) => unknown, component = app
       list: () => ({ channels: [everything, channel] }),
       summary_settings: () => ({ model: { providerId: "claude-code", model: "sonnet" }, error: "Out of credit" }),
       tasks: () => ({ tasks: [task, { ...task, id: "k2", title: "Book hotel", state: "working" }, { ...task, id: "k3", title: "Quit early", state: "stopped" }] }),
+      archive: (input: unknown) => (actions.push(input), null),
+      add_task: (input: unknown) => (actions.push(input), null),
       task_action: (input: unknown) => (actions.push(input), null),
       options: () => ({
         providers: [{ id: "claude-code", name: "Claude", permissionModes: ["accept-edits", "full"] }],
@@ -74,18 +76,17 @@ test("an unknown address opens Everything", async () => {
   page.lifecycle.unmount();
 });
 
-test("tasks are grouped by state, kept to their channel, and a reviewed one can be marked done", async () => {
-  const headings = async (page: ReturnType<typeof render>) =>
-    (await page.findAllByRole("heading", { level: 3 })).map((h) => h.textContent);
+test("tasks list what needs the user first, keep to their channel, and a reviewed one can be marked done", async () => {
   const list = render("tasks/c1");
-  expect(await headings(list)).toEqual(["Ready for review 1", "Stopped, not handed in 1", "Working 1"]);
+  await list.findByText("Compare trains");
+  expect(list.getAllByRole("listitem").map((li) => li.querySelector(".line-clamp-2")!.textContent)).toEqual([
+    "Compare trains", "Quit early", "Book hotel",
+  ]);
   fireEvent.click(list.getByRole("button", { name: "Resolved" }));
   await list.findByText("Finished tasks appear here.");
   list.lifecycle.unmount();
-  const other = render("tasks/everything");
-  await other.findByText(/Nothing in progress/);
-  other.lifecycle.unmount();
 
+  actions.length = 0;
   const page = render("task/k1");
   fireEvent.click(await page.findByRole("button", { name: "Mark done" }));
   expect(actions).toEqual([{ id: "k1", action: "done" }]);
@@ -119,5 +120,30 @@ test("bb's navigation counts waiting tasks and blocked channels", async () => {
     rpc: { list: () => ({ channels: [everything, channel] }), tasks: () => ({ tasks: [task] }) } as any,
   });
   await waitFor(() => expect(seen.at(-1)).toEqual({ count: 2, label: "2 waiting for you" }));
+  page.lifecycle.unmount();
+});
+
+test("a task can be added from the list, and the box clears only once it is sent", async () => {
+  actions.length = 0;
+  const page = render("tasks/c1");
+  const box = (await page.findByRole("textbox", { name: "Add a task" })) as HTMLInputElement;
+  expect(page.queryByRole("button", { name: "Send" })).toBeNull();
+  fireEvent.change(box, { target: { value: "Book a ferry" } });
+  fireEvent.click(page.getByRole("button", { name: "Send" }));
+  await page.findByText(/Sent to Travel/);
+  expect(actions).toEqual([{ channelId: "c1", text: "Book a ferry" }]);
+  expect(box.value).toBe("");
+  page.lifecycle.unmount();
+});
+
+test("a new channel takes its agent from Everything but the most careful permissions", async () => {
+  const saved: any[] = [];
+  const page = render("new", (input) => (saved.push(input.settings), { result: "saved", id: "c2" }));
+  fireEvent.change(await page.findByRole("textbox", { name: "Name" }), { target: { value: "Garden" } });
+  fireEvent.change(page.getByRole("textbox", { name: "Purpose" }), { target: { value: "Plants" } });
+  fireEvent.click(page.getByRole("button", { name: "Teal" }));
+  fireEvent.click(page.getByRole("button", { name: "Create channel" }));
+  await waitFor(() => expect(saved).toHaveLength(1));
+  expect(saved[0]).toMatchObject({ name: "Garden", color: "#10b981", providerId: "claude-code", model: "sonnet", permissionMode: "accept-edits" });
   page.lifecycle.unmount();
 });
