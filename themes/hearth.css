@@ -1,0 +1,84 @@
+/* Hearth: warm paper by day, warm charcoal by night, terracotta for what matters.
+   Text colors are plain hex so theme.test.ts can check their contrast. bb derives the rest. */
+:root,
+.light {
+  --canvas: #fbf8f3;
+  --ink: #2a231d;
+  --sidebar: #f3ede4;
+  --card: #fffdfa;
+  --popover: #fffdfa;
+  --primary: #ab4a26;
+  --primary-foreground: #fffaf6;
+  --muted-foreground: #62574c;
+  --subtle-foreground: #6f6356;
+  --readback-foreground: #695d51;
+  --timeline-accent: #a8492a;
+  --file-accent: #a8492a;
+  --attention: #a06200;
+  --attention-foreground: #ffffff;
+  --warning: #b56a00;
+  --warning-text: #8f5600;
+  --success: #2a7547;
+  --success-foreground: #2a7547;
+  --destructive: #b3322a;
+  --destructive-foreground: #ffffff;
+  --destructive-text: #a32b24;
+  /* bb mixes these in oklch, which turns warm neutrals purple. */
+  --secondary: color-mix(in oklab, var(--ink) 7%, var(--canvas));
+  --accent: color-mix(in oklab, var(--ink) 7%, var(--canvas));
+  --muted: color-mix(in oklab, var(--ink) 10%, var(--canvas));
+  --border: color-mix(in oklab, var(--ink) 13%, var(--canvas));
+  --border-hairline: color-mix(in oklab, var(--ink) 13%, var(--canvas));
+  --border-seam: color-mix(in oklab, var(--ink) 9%, var(--canvas));
+  --input: color-mix(in oklab, var(--ink) 28%, var(--canvas));
+  --sidebar-accent: color-mix(in oklab, var(--ink) 8%, var(--sidebar));
+  --sidebar-border: color-mix(in oklab, var(--ink) 13%, var(--sidebar));
+  --radius: 0.75rem;
+  --shadow-xs: 0 1px 2px rgb(74 50 30 / 0.06);
+  --shadow-sm: 0 1px 3px rgb(74 50 30 / 0.08);
+  --shadow: 0 1px 3px rgb(74 50 30 / 0.08);
+  --shadow-md: 0 4px 12px -2px rgb(74 50 30 / 0.1);
+  --shadow-lg: 0 10px 28px -6px rgb(74 50 30 / 0.16);
+  --shadow-xl: 0 18px 44px -10px rgb(74 50 30 / 0.22);
+}
+
+.dark {
+  --canvas: #161311;
+  --ink: #ece5dc;
+  --sidebar: #110e0c;
+  --card: #1e1a17;
+  --popover: #231e1a;
+  --primary: #e98a63;
+  --primary-foreground: #1d0f08;
+  --muted-foreground: #b8aea3;
+  --subtle-foreground: #998e82;
+  --readback-foreground: #a69b8f;
+  --timeline-accent: #eb9a78;
+  --file-accent: #eb9a78;
+  --attention: #e8b84a;
+  --attention-foreground: #1d1503;
+  --warning: #e8b84a;
+  --warning-text: #e8b84a;
+  --success: #6cc08b;
+  --success-foreground: #6cc08b;
+  --destructive: #c8453b;
+  --destructive-foreground: #ffffff;
+  --destructive-text: #f08a7e;
+  /* bb mixes these in oklch, which turns warm neutrals purple. */
+  --secondary: color-mix(in oklab, var(--ink) 11%, var(--canvas));
+  --accent: color-mix(in oklab, var(--ink) 11%, var(--canvas));
+  --muted: color-mix(in oklab, var(--ink) 14%, var(--canvas));
+  --border: color-mix(in oklab, var(--ink) 16%, var(--canvas));
+  --border-hairline: color-mix(in oklab, var(--ink) 16%, var(--canvas));
+  --border-seam: color-mix(in oklab, var(--ink) 9%, var(--canvas));
+  --input: color-mix(in oklab, var(--ink) 26%, var(--canvas));
+  --sidebar-accent: color-mix(in oklab, var(--ink) 12%, var(--sidebar));
+  --sidebar-border: color-mix(in oklab, var(--ink) 14%, var(--sidebar));
+  /* A lit top edge lifts surfaces that a dark shadow alone cannot. */
+  --shadow-xs: inset 0 1px 0 rgb(255 240 225 / 0.04);
+  --shadow-sm: inset 0 1px 0 rgb(255 240 225 / 0.05), 0 1px 3px rgb(0 0 0 / 0.4);
+  --shadow: inset 0 1px 0 rgb(255 240 225 / 0.05), 0 1px 3px rgb(0 0 0 / 0.4);
+  --shadow-md: inset 0 1px 0 rgb(255 240 225 / 0.06), 0 6px 16px -4px rgb(0 0 0 / 0.5);
+  --shadow-lg: inset 0 1px 0 rgb(255 240 225 / 0.07), 0 14px 36px -8px rgb(0 0 0 / 0.65);
+  --shadow-xl: inset 0 1px 0 rgb(255 240 225 / 0.07), 0 24px 56px -12px rgb(0 0 0 / 0.75);
+}

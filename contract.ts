@@ -96,6 +96,8 @@ export const rpcContract = defineRpcContract({
   set_summary_model: { input: z.object({ model: summaryChoice }), output: z.null() },
   move: { input: idInput.extend({ by: z.union([z.literal(-1), z.literal(1)]) }), output: z.null() },
   set_group: { input: idInput.extend({ group: groupName.nullable() }), output: z.null() },
+  /** Puts a channel in a group, or in none, before another one or last. */
+  place: { input: idInput.extend({ group: groupName.nullable(), before: z.string().nullable() }), output: z.null() },
   // A null name ungroups its channels. An existing name merges the two.
   rename_group: { input: z.object({ group: z.string(), name: groupName.nullable() }), output: z.null() },
   move_group: { input: z.object({ group: z.string(), by: z.union([z.literal(-1), z.literal(1)]) }), output: z.null() },

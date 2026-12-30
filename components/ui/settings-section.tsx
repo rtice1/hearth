@@ -58,7 +58,7 @@ export function SettingsSection({
             {description ? (
               <p
                 className={cn(
-                  "text-xs leading-snug text-subtle-foreground/75",
+                  "text-xs leading-snug text-subtle-foreground",
                   title !== undefined && "mt-0.5",
                 )}
               >
@@ -184,7 +184,7 @@ export function SettingsWithControl({
             {labelBadge ? <SettingsBadge>{labelBadge}</SettingsBadge> : null}
           </div>
           {description ? (
-            <p className="mt-0.5 text-xs leading-snug text-subtle-foreground/75">
+            <p className="mt-0.5 text-xs leading-snug text-subtle-foreground">
               {description}
             </p>
           ) : null}
@@ -262,7 +262,7 @@ export function SettingsList({
           <h3 className="text-xs font-medium text-foreground">{title}</h3>
         )}
         {description === undefined ? null : (
-          <p className="text-xs leading-snug text-subtle-foreground/75">
+          <p className="text-xs leading-snug text-subtle-foreground">
             {description}
           </p>
         )}
@@ -386,7 +386,7 @@ export function SettingsListItem({
             )}
           >
             {description === undefined ? null : (
-              <div className="mt-0.5 text-xs leading-snug text-subtle-foreground/75">
+              <div className="mt-0.5 text-xs leading-snug text-subtle-foreground">
                 {description}
               </div>
             )}

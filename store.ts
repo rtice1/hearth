@@ -254,6 +254,18 @@ export function openStore(storage: BbPluginApi["storage"]) {
       set.run(mine, other);
     }),
     setGroup: db.transaction(setGroup),
+    place: db.transaction((id: string, group: string | null, before: string | null) => {
+      setGroup(id, group);
+      const siblings = channelsOnly().filter((c) => c.group === get(id)?.group).map((c) => c.id);
+      const to = siblings.indexOf(before ?? "");
+      if (to < 0 || before === id) return;
+      const order = db.prepare<[string], number>("SELECT sort_order FROM channels WHERE id = ?").pluck();
+      const slots = siblings.map((each) => order.get(each)!);
+      const next = siblings.filter((each) => each !== id);
+      next.splice(to, 0, id);
+      const set = db.prepare("UPDATE channels SET sort_order = ? WHERE id = ?");
+      next.forEach((each, index) => set.run(slots[index]!, each));
+    }),
     renameGroup: db.transaction((group: string, name: string | null) => {
       const members = channelsOnly().filter((c) => c.group === group);
       const groups = groupsOf(channelsOnly());

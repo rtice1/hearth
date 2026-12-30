@@ -66,3 +66,12 @@ Choices and findings that differ from PLAN.md.
 - Not copied from Duet: dragging channels, search, voice, scheduled tasks and the Make tab.
 - A group is only a name on its channels, so it disappears with its last channel. Duet keeps empty groups. Groups are separate from a channel's settings, so moving a channel never restarts its chat.
 - Everything can group channels when asked. Its instructions changed, so `BRIEFING` is 3, but channel chats were moved to 3 as well because nothing changed for them.
+
+## Phase 6
+
+- Experimental bb features may be used without asking each time, if each has a fallback and a line in this file.
+- Hearth is our own theme, light and dark, in `themes/hearth.css`. It covers all of bb, so it is only switched on when Tim picks it: Settings, or `bb theme set plugin:channels:hearth`. `bb theme reset` goes back. Channels works with any bb theme.
+- Hearth mixes its grays in oklab. bb mixes them in oklch, which turned the warm grays purple.
+- Text must reach WCAG AA (4.5 to 1). `theme.test.ts` checks Hearth's colors. bb fades finished steps and the message box hint below that, so `chat-view.tsx` removes the fade. If bb renames those parts, its faint text returns and nothing else breaks.
+- Shortcuts are commands in bb's palette, all on Cmd+Option (Ctrl+Alt elsewhere), which bb leaves free: E Everything, Down and Up for the next and previous channel, 1 to 9 for a channel, N new channel, T chat or tasks, A add a task.
+- Dragging channels uses the browser's own drag and drop and is off on touch screens. The channel's menu does the same moves for phones and the keyboard.

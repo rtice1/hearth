@@ -18,13 +18,14 @@ import { Input } from "@/components/ui/input";
 import { ListLoadingPlaceholder } from "@/components/ui/list-loading-placeholder";
 import { SettingsRowList, SettingsSection, SettingsWithControl } from "@/components/ui/settings-section";
 import { Textarea } from "@/components/ui/textarea";
-import { ChannelsSidebar, groupsOf, isBlocked, NEW, PANEL, useChannels } from "./app-sidebar";
+import { ChannelsSidebar, groupsOf, inOrder, isBlocked, NEW, PANEL, useChannels } from "./app-sidebar";
 import { cn } from "@/lib/utils";
 import { TaskList, TaskPage, useTasks } from "./app-tasks";
 import { ChatView } from "./chat-view";
+import { page, registerCommands } from "./commands";
 import type { ChannelView, rpcContract, Settings } from "./contract";
 import { CHANNEL_ICONS } from "./icons";
-import { Bar, ChannelIcon, Count, IconButton, messageOf, NameForm, PickerRow, Problem, Row, SectionLabel, TOUCH, type Choice } from "./ui";
+import { Bar, ChannelIcon, Count, IconButton, messageOf, NameForm, PickerRow, Problem, Row, SectionLabel, tint, TOUCH, type Choice } from "./ui";
 
 const PERMISSIONS = {
   "accept-edits": "Accept edits, ask for the rest",
@@ -338,7 +339,7 @@ function SettingsForm({ channel, defaults, group, onSaved, refetch }: {
             void save(false);
           }}
         >
-          <ChannelIcon channel={form} className="mx-auto size-14" />
+          <ChannelIcon channel={form} className="mx-auto flex size-18" />
           <SettingsSection title={isEverything ? "Appearance" : "Channel"}>
             <Rows>
               {!isEverything && (
@@ -379,7 +380,7 @@ function SettingsForm({ channel, defaults, group, onSaved, refetch }: {
                         className={cn("max-md:pointer-coarse:size-11", PICKED)}
                         onClick={() => set({ icon })}
                       >
-                        <ChannelIcon channel={{ icon, color: form.color }} />
+                        <Icon name={icon} aria-hidden="true" style={{ color: tint(form.color) }} />
                       </Button>
                     ))}
                   </div>
@@ -493,7 +494,7 @@ function ChannelMenu({ channel, groups, openSettings, onNewGroup, onError, refet
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" size="sm" className={cn("min-w-0 max-w-full gap-2 px-2", TOUCH)}>
-          <ChannelIcon channel={channel} />
+          <ChannelIcon channel={channel} className="size-5" />
           <span className="truncate">{channel.name}</span>
           <Icon name="ChevronDown" className="size-4 text-muted-foreground" />
         </Button>
@@ -537,14 +538,14 @@ function TabBar({ tab, waiting, open }: { tab: "chat" | "tasks"; waiting: number
       aria-label="Chat and tasks"
       className="flex shrink-0 justify-center pb-2 pt-1 pointer-coarse:group-has-[:is(input,textarea,[contenteditable=true]):focus]/page:hidden @4xl:hidden"
     >
-      <div className="flex gap-1 rounded-full border border-border bg-card p-1">
+      <div className="flex gap-1 rounded-full border border-border bg-card p-1 shadow-md">
         {([["chat", "MessageSquare", "Chat"], ["tasks", "ListTodo", "Tasks"]] as const).map(([each, icon, label]) => (
           <button
             key={each}
             type="button"
             aria-current={tab === each ? "page" : undefined}
             className={cn(
-              "flex h-11 min-w-24 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              "flex h-11 min-w-24 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
               tab === each ? "bg-sidebar-accent text-foreground" : "text-muted-foreground hover:bg-state-hover",
             )}
             onClick={() => open(each)}
@@ -559,7 +560,7 @@ function TabBar({ tab, waiting, open }: { tab: "chat" | "tasks"; waiting: number
   );
 }
 
-/** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "new", "new/<id of a channel in the same group>", "tasks", "tasks/<channel id>", "task/<id>". */
+/** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "new", "new/<id of a channel in the same group>", "tasks", "tasks/<channel id>", "tasks/<channel id>/add", "task/<id>". */
 function ChannelsPanel({ subPath }: { subPath: string }) {
   const navigate = useBbNavigate();
   const { channels, error, refetch } = useChannels(subPath);
@@ -572,12 +573,24 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
     setMenuError(null);
     setNaming(false);
   }, [subPath]);
-  const [id = "", view = ""] = subPath.split("/");
+  const [id = "", view = "", adding] = subPath.split("/");
   const open = (next: string) => navigate.toPluginPanel(PANEL, { subPath: next });
   // Replace, so the system Back gesture does not reopen the page just closed.
   const back = (to: string) => navigate.toPluginPanel(PANEL, { subPath: to, replace: true });
 
   const everything = channels?.find((c) => c.kind === "everything");
+  // For keyboard commands, which run outside React.
+  useEffect(() => {
+    if (!channels) return;
+    const about = id === "tasks" ? view : id === "task" ? tasks.tasks?.find((t) => t.id === view)?.channelId : id;
+    Object.assign(page, {
+      open: true,
+      channelId: channels.find((c) => c.id === about)?.id ?? (id && id !== "tasks" ? null : "everything"),
+      onTasks: id === "tasks",
+      order: ["everything", ...inOrder(channels.filter((c) => c.kind === "channel")).map((c) => c.id)],
+    });
+  }, [channels, tasks.tasks, id, view]);
+  useEffect(() => () => void (page.open = false), []);
   if (!channels || !everything)
     return error ? <div className="p-4"><Problem>{error}</Problem></div> : <ListLoadingPlaceholder label="Loading channels" />;
   const creating = id === NEW;
@@ -593,7 +606,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   const title = task ? task.title : creating ? (newGroup ? `New channel in ${newGroup}` : "New channel") : onTasks ? (all ? "All tasks" : `${channel.name} tasks`) : channel.name;
   const waiting = tasks.waiting.filter((t) => all || t.channelId === channel.id).length;
   const openSettings = () => open(`${channel.id}/settings`);
-  const list = (
+  const list = (header?: string) => (
     <TaskList
       key={channel.id}
       tasks={tasks.tasks}
@@ -601,6 +614,8 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
       channels={channels}
       channel={channel}
       selectedId={task?.id}
+      adding={onTasks && adding === "add"}
+      header={header}
       open={open}
     />
   );
@@ -623,7 +638,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
             <TaskPage key={task.id} task={task} onBack={() => back(`tasks/${task.channelId}`)} extra={toggle} refetch={tasks.refetch} />
           ) : (
             <>
-              <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-2 @3xl:px-4">
+              <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border-seam px-2 @3xl:px-4">
                 {settings && <IconButton icon="ChevronLeft" label="Back" onClick={() => back(creating ? "" : channel.id)} />}
                 <h2 className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium">
                   {chatting ? (
@@ -657,7 +672,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
               )}
               {(menuError ?? error) && <Bar><Problem>{menuError ?? error}</Problem></Bar>}
               {onTasks ? (
-                list
+                list()
               ) : settings ? (
                 <SettingsForm
                   key={creating ? NEW : channel.id}
@@ -681,11 +696,8 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
           )}
         </section>
         {(chatting || task) && showTasks && (
-          <aside aria-label="Tasks" className="hidden w-80 shrink-0 flex-col border-l border-border @4xl:flex">
-            <header className={cn("flex shrink-0 items-center border-b border-border px-5", task ? "h-14" : "h-11")}>
-              <h2 className="text-sm font-medium">Tasks</h2>
-            </header>
-            {list}
+          <aside aria-label="Tasks" className="hidden w-80 shrink-0 flex-col border-l border-border-seam @4xl:flex">
+            {list(cn("border-b border-border-seam", task ? "h-14" : "h-11"))}
           </aside>
         )}
       </div>
@@ -703,6 +715,7 @@ function useWaitingBadge() {
 }
 
 export default definePluginApp((app) => {
+  registerCommands(app);
   app.slots.navPanel({
     id: PANEL,
     title: "Channels",

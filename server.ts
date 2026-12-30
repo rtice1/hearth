@@ -315,6 +315,12 @@ export default function plugin(bb: BbPluginApi) {
       return null;
     },
 
+    place({ id, group, before }) {
+      store.place(id, group, before);
+      changed();
+      return null;
+    },
+
     rename_group({ group, name }) {
       store.renameGroup(group, name);
       changed();

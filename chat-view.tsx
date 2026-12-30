@@ -10,10 +10,13 @@ const AGENT =
 // bb lets wide tables stick out past the text, which would break out of the bubble. They scroll inside instead.
 const TABLES = "[&_[data-message-column=assistant]_[data-wide-block]]:mx-0! [&_[data-message-column=assistant]_[data-wide-block]]:w-auto!";
 
+// bb fades finished steps and the message box hint below readable contrast (WCAG AA).
+const READABLE = "[&_[data-timeline-row-id]_.opacity-40]:opacity-100! [&_.ProseMirror_p.is-editor-empty:first-child::before]:opacity-100!";
+
 /** bb's chat with message bubbles. The user's take the color of the channel, set as --channel on the page. */
 export function ChatView({ threadId }: { threadId: string }) {
   return (
-    <div className={`min-h-0 flex-1 ${USER} ${AGENT} ${TABLES}`}>
+    <div className={`min-h-0 flex-1 ${USER} ${AGENT} ${TABLES} ${READABLE}`}>
       <ThreadChat key={threadId} threadId={threadId} />
     </div>
   );
