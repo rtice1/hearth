@@ -3,6 +3,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { PERSONAL_PROJECT, type Hit, type ItemView } from "./contract";
 import type { LibraryItem, Store } from "./store";
+import { message } from "./lib/message";
 
 /** Enough to find a document by what it says, without copying whole books. */
 const TEXT_MAX = 50_000;
@@ -18,7 +19,6 @@ const TYPES: Record<string, LibraryItem["type"]> = Object.fromEntries(
 );
 export const typeOf = (path: string): LibraryItem["type"] => TYPES[extname(path).toLowerCase()] ?? "other";
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const plain = (html: string) => html.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ");
 const squash = (text: string) => text.replace(/\s+/g, " ").trim();
 const paths = z.array(z.string()).catch([]);

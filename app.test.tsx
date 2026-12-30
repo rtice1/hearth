@@ -20,6 +20,8 @@ const plan = { id: "s1", channelId: "c1", title: "Check fares", instructions: "L
 const item = { id: "f1", taskId: "k1", channelId: "c1", hostId: "h1", path: "/work/my plan.md", title: "Rail plan", type: "document", excerpt: "By train", pinned: false, updatedAt: 1 };
 const finding = (title: string, priority: string) => ({ id: title, title, priority, detail: "Why", file: "a.ts", line: 1, sent: false });
 let coding = false;
+/** How often the task list was asked for. */
+let loaded = 0;
 let helping = false;
 /** Set when Packing's chat is outdated: what its update answers. */
 let stale: (() => unknown) | null = null;
@@ -45,7 +47,7 @@ const render = (subPath: string, save?: (input: any) => unknown, component = app
       set_schedule: (input: unknown) => (actions.push(input), null),
       save_schedule: (input: unknown) => (actions.push(input), null),
       task_details: () => ({ now: null, decisions: ["Skipped buses"], files: [{ path: "a.md", changed: true }] }),
-      tasks: () => ({ tasks: [task, { ...task, id: "k2", title: "Book hotel", state: "working" }, { ...task, id: "k3", title: "Quit early", state: "stopped" }, ...(helping ? [{ ...task, id: "h1", title: "Hero", parentId: "k2", state: "done" }, { ...task, id: "h2", title: "Footer", parentId: "k2", state: "needs-input" }] : []), ...(coding ? [{ ...task, id: "k4", title: "Fix add", code: true }] : [])] }),
+      tasks: () => (loaded++, { tasks: [task, { ...task, id: "k2", title: "Book hotel", state: "working" }, { ...task, id: "k3", title: "Quit early", state: "stopped" }, ...(helping ? [{ ...task, id: "h1", title: "Hero", parentId: "k2", state: "done" }, { ...task, id: "h2", title: "Footer", parentId: "k2", state: "needs-input" }] : []), ...(coding ? [{ ...task, id: "k4", title: "Fix add", code: true }] : [])] }),
       memories: () => ({ memories: [{ id: "m1", text: "Prefers trains" }] }),
       remove_memory: (input: unknown) => (actions.push(input), null),
       connectors: () => ({ connectors: [{ id: "c_notes", name: "Notes", url: "https://notes.test/mcp", needsSignIn: false, on: true }], problem: null }),
@@ -149,6 +151,15 @@ test("tasks list what needs the user first, keep to their channel, and a reviewe
   fireEvent.click(await page.findByRole("button", { name: "Mark done" }));
   expect(actions).toEqual([{ id: "k1", action: "done" }]);
   page.lifecycle.unmount();
+});
+
+test("the page, the sidebar and the badge share one load of the tasks", async () => {
+  const { component: Page, experimental_sidebar: Sidebar, experimental_useBadge: useBadge } = app.navPanels[0]! as any;
+  loaded = 0;
+  const view = render("c1", undefined, (props: any) => (useBadge(), <><Sidebar {...props} /><Page {...props} /></>));
+  await view.findAllByText("Compare trains");
+  expect(loaded).toBe(1);
+  view.unmount();
 });
 
 test("cancelling a chat replacement does not submit the form", async () => {

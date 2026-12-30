@@ -7,6 +7,7 @@ import type { createSchedules } from "./schedules";
 import type { createCode } from "./code";
 import type { createLibrary } from "./library";
 import type { createTasks } from "./tasks";
+import { message } from "./lib/message";
 
 const COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899"];
 const MODES = settingsSchema.shape.permissionMode.options;
@@ -23,7 +24,7 @@ type Deps = {
   status(channels: Channel[]): Promise<ChannelView["status"][]>;
 };
 
-const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+export const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const names = (items: { name: string }[]) => items.map((item) => item.name).join(", ") || "none";
 
 export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, schedules, library, code, remember, noting, status }: Deps) {
@@ -208,7 +209,8 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
       // The channel's agent has to know the work to talk about it. The task runs either way.
       await bb.sdk.threads
         .send({
-          threadId: chat,
+          // It may have been replaced while the task waited for its turn.
+          threadId: store.currentChat(chat),
           mode: "queue-if-active",
           input: [
             {
@@ -219,8 +221,8 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
             },
           ],
         })
-        .catch((error) => bb.log.warn(`${target.name} was not told about ${link.taskKey}: ${error instanceof Error ? error.message : String(error)}`));
-      return `${started} The result and all further talk about it go to that channel, not here. Link for the user: [${target.name}](/threads/${chat})`;
+        .catch((error) => bb.log.warn(`${target.name} was not told about ${link.taskKey}: ${message(error)}`));
+      return `${started} The result and all further talk about it go to that channel, not here. Link for the user: [${target.name}](/threads/${store.currentChat(chat)})`;
     },
   });
 
@@ -362,10 +364,6 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
     async execute({ name, purpose, icon, group, agent, model }, { threadId }) {
       const caller = everything(threadId);
       const channels = store.list();
-      const existing = channels.find((c) => same(c.name, name));
-      // Also makes a repeated call harmless.
-      if (existing)
-        throw new Error(`A channel named ${existing.name} already exists${existing.archived ? " and is archived. Restore it with update_channel" : ""}.`);
       const settings: Settings = {
         name,
         purpose,
@@ -405,8 +403,6 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
       const target = channels.find((c) => same(c.name, input.channel));
       if (!target) throw new Error(`No channel named ${input.channel}. Channels: ${names(channels)}.`);
       if (target.kind === "everything") throw new Error("Everything can only be changed by the user, in its Settings.");
-      if (input.name && channels.some((c) => c.id !== target.id && same(c.name, input.name!)))
-        throw new Error(`A channel named ${input.name} already exists.`);
 
       const done: string[] = [];
       if (input.name || input.purpose || input.icon || input.agent || input.model) {

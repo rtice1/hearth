@@ -3,6 +3,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { PERSONAL_PROJECT, type Channel, type Settings, type TaskDetails, type TaskView } from "./contract";
 import type { Store, TaskLink } from "./store";
+import { message } from "./lib/message";
 
 const trackerTask = z.object({
   id: z.string(),
@@ -24,8 +25,6 @@ export type LiveThreads = (threadIds: string[]) => Promise<Map<string, LiveThrea
 
 /** Enough to split a big job, few enough to follow and to pay for. */
 const MAX_HELPERS = 6;
-
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export const TASK_INSTRUCTIONS = `You are working on one task in the user's Hearth workspace. Do all of the work here. Ask the user if you are blocked. When the work meets "Done when", call finish_task with a short summary, the paths of files you made for the user and the choices you made that the user may want to know about, then repeat that summary as your final message. Only the user marks a task done. Do not send, publish, merge, buy or delete anything without the user's approval.`;
 
@@ -218,9 +217,15 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
       const existing = store.links.byKey(key);
       if (existing?.ready) return { link: existing, created: false };
       const id = existing?.id ?? randomUUID();
-      if (!existing) store.links.create({ id, requestKey: key, channelId: channel.id, originThreadId, parentId, ...input });
+      // The chat can be replaced while this waits for its turn.
+      if (!existing) store.links.create({ id, requestKey: key, channelId: channel.id, originThreadId: store.currentChat(originThreadId), parentId, ...input });
       return { link: await resume(id, existing !== undefined), created: true };
     });
+  }
+
+  async function userWroteSince(threadId: string, time: number) {
+    const { rows } = await bb.sdk.threads.timeline({ threadId });
+    return rows.some((row) => row.kind === "conversation" && row.role === "user" && row.initiator === "user" && row.createdAt > time);
   }
 
   async function finish(threadId: string, summary: string, decisions: string[], files: string[]) {
@@ -228,11 +233,12 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     if (!link?.taskId) throw new Error("This chat is not working on a task.");
     const task = await getTask(link.taskId);
     if (!task) throw new Error("This task was deleted from the tracker.");
-    if (task.status === "done" || task.status === "canceled")
+    // Someone who writes in a closed task's chat wants more from it. An agent alone cannot reopen it.
+    if (["done", "canceled"].includes(task.status) && !(await userWroteSince(threadId, Date.parse(task.updatedAt))))
       throw new Error(`The user already marked ${task.key} ${task.status}. Leave it that way.`);
     // A helper's result goes to its task, so there is nothing for the user to review.
     await mutate("updateTask", { taskId: task.id, status: link.parentId ? "done" : "in_review", authorName: store.get(link.channelId)!.name });
-    if (link.parentId) store.links.close(link.id, true);
+    store.links.close(link.id, link.parentId !== null);
     // Freeing the key lets the same request be made again later.
     store.links.set(link.id, { summary, decisions: JSON.stringify(decisions), files: JSON.stringify(files), requestKey: `finished:${link.id}` });
     await tracker("createComment", { taskId: task.id, body: summary, notify: false }, z.unknown()).catch((error) =>
@@ -354,13 +360,17 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     }
   }
 
-  /** In bb a task still belongs to the old copy of its chat. Give it to the current one before its next result is due. */
+  /** In bb a task can still belong to an old chat of its channel. Give it to the current one before its next result is due. */
   async function rejoin(thread: { id: string; parentThreadId: string | null }) {
     const link = store.links.byThread(thread.id);
-    if (!link?.ready || thread.parentThreadId === link.originThreadId) return;
+    if (!link?.ready) return;
+    // A finished task stays with its old chat until someone asks it for more.
+    const originThreadId = store.currentChat(link.originThreadId);
+    if (originThreadId !== link.originThreadId) store.links.set(link.id, { originThreadId });
+    if (thread.parentThreadId === originThreadId) return;
     // With its notifications off for the move, bb does not tell the old copy, which would answer.
     await bb.sdk.threads
-      .update({ threadId: thread.id, parentThreadId: link.originThreadId, parentNotifications: "off" })
+      .update({ threadId: thread.id, parentThreadId: originThreadId, parentNotifications: "off" })
       .then(() => bb.sdk.threads.update({ threadId: thread.id, parentNotifications: "auto" }))
       .catch((error) => bb.log.warn(`${link.taskKey} cannot report to its chat: ${message(error)}`));
   }

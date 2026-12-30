@@ -217,7 +217,7 @@ The channel list, morning brief and automatic pull request fixes named above hav
 1. **Change a running task from its channel.** The channel's agent has no tool to pass a change on to a task that is already running. Today that only works in the task's own chat.
 2. **A repeatable live check.** Lost task results and archived task chats passed the automated tests and only showed up in a real bb. Add a script that starts a throwaway bb, runs one task from Everything to its result, updates a chat and follows up on the task, with Claude and Pi. Run it before each bb upgrade.
 3. **Change a channel's purpose without a new chat.** The way chats update themselves can probably do this. A new agent or permission mode would still need a new chat.
-4. **Clean up hidden copies.** Each update of a Claude chat leaves the old copy hidden in bb, and nothing removes it. Deleting chats needs my approval first.
+4. **Clean up hidden copies.** Each update of a Claude chat's instructions leaves the old copy hidden in bb, and nothing removes it. Deleting chats needs my approval first.
 
 **Never tried for real**
 - Opening or merging a pull request from Hearth, Auto-fix pushing a fix, "Fix selected" with real review findings

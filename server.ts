@@ -10,7 +10,8 @@ import { BRIEFING, openStore } from "./store";
 import { createSchedules } from "./schedules";
 import { createSummaries } from "./summaries";
 import { createTasks, CODE_INSTRUCTIONS, environmentFor, HELPER_INSTRUCTIONS, LEAD_INSTRUCTIONS, TASK_INSTRUCTIONS } from "./tasks";
-import { registerChannelTools } from "./tools";
+import { registerChannelTools, same } from "./tools";
+import { message } from "./lib/message";
 
 /** All of them go into every chat's instructions, so keep them few. */
 const MAX_MEMORIES = 50;
@@ -68,8 +69,6 @@ function settingsOf(channel: Channel): Settings {
   return { ...channel, providerId, model, reasoningLevel, permissionMode };
 }
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
 export default function plugin(bb: BbPluginApi) {
   const store = openStore(bb.storage);
   /** Channels whose chat is being started or replaced, with the settings it will use. */
@@ -89,6 +88,8 @@ export default function plugin(bb: BbPluginApi) {
     return channel;
   };
 
+  const nameTaken = (name: string, id: string | null) => store.list().find((c) => c.id !== id && same(c.name, name));
+
   /** Notes for a channel's agents, with those of Everything, which hold everywhere. */
   function remembered(channelId: string): string {
     const notes = [...new Set(["everything", channelId])].flatMap((id) => store.memories.of(id)).map(({ text }) => `- ${JSON.stringify(text)}`);
@@ -100,7 +101,9 @@ export default function plugin(bb: BbPluginApi) {
     tools: channel.kind === "everything" ? ["list_channels", "channel_status", "search_workspace", "create_task", "create_schedule", "stop_schedule", "create_channel", "update_channel", "remember", "forget"] : ["list_channels", "search_workspace", "create_task", "create_schedule", "stop_schedule", "remember", "forget"],
     instructions: `${instructionsFor(channel)}\n${remembered(channel.id)}`.trim(),
   });
-  const fingerprint = (channel: Channel) => createHash("sha256").update(JSON.stringify([BRIEFING, briefOf(channel)])).digest("hex");
+  const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  /** Two parts, instructions and notes, because new notes alone need no new copy of the chat. */
+  const fingerprint = (channel: Channel) => `${hash([BRIEFING, briefOf(channel).tools, instructionsFor(channel)])}.${hash(remembered(channel.id))}`;
   const outdated = (channel: Channel) => store.outdated(channel.id, fingerprint(channel));
 
   bb.agents.configure(({ pluginMetadata, thread }) => {
@@ -175,10 +178,13 @@ export default function plugin(bb: BbPluginApi) {
         ],
       });
       greeting.add(thread.id);
-      store.setChat(channel.id, settings, thread.id, summary);
+      store.setChat(channel.id, settings, thread.id);
       store.briefed(channel.id, fingerprint(need(channel.id)));
       await connectors.apply(channel.id, thread.id);
-      if (channel.threadId) await tasks.moveOrigin(channel.threadId, thread.id);
+      if (channel.threadId) {
+        await tasks.moveOrigin(channel.threadId, thread.id);
+        await schedules.moveAlerts(channel.threadId, thread.id).catch((error) => bb.log.warn(`Could not keep the alert setting in a new chat: ${message(error)}`));
+      }
     } catch (error) {
       errors.set(channel.id, `Could not start the chat: ${message(error)}`);
       throw error;
@@ -195,15 +201,28 @@ export default function plugin(bb: BbPluginApi) {
     const open = store.links.openFrom(threadId);
     const live = await liveThreads([threadId, ...open.flatMap((link) => link.threadId ?? [])]);
     const chat = live.get(threadId);
-    // A running task reports to this chat, so the chat has to stay where it is until then.
+    // A running task reports to this chat, so a chat that will be copied or restarted has to wait for it.
     const waits = open.some((link) => (link.threadId ? !["idle", "error", undefined].includes(live.get(link.threadId)?.status) : !link.lastError));
     const channel = need(id);
-    if (waits || chat?.status !== "idle" || chat.hasPendingInteraction || switching.has(id) || channel.threadId !== threadId) return false;
-
     const brief = fingerprint(channel);
+    const onlyNotes = channel.providerId !== "pi" && store.brief(id)?.split(".")[0] === brief.split(".")[0];
+    if ((waits && !onlyNotes) || chat?.status !== "idle" || chat.hasPendingInteraction || switching.has(id) || channel.threadId !== threadId) return false;
+
     // Pi reads its instructions again whenever its session starts. Others keep the first ones for as long as the chat lives.
     if (channel.providerId === "pi") {
       await bb.sdk.threads.stop({ threadId });
+      store.briefed(id, brief);
+      changed();
+      return true;
+    }
+    if (onlyNotes) {
+      // Its answer is not news. bb has no way to tell a chat something without one.
+      greeting.add(threadId);
+      const text = `These notes replace all earlier ones in this chat. ${remembered(id) || "There are none now."}\n\nDo not use tools. Reply with one short line saying you noted it.`;
+      await bb.sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", visibility: "agent-only", mentions: [], text }] }).catch((error) => {
+        greeting.delete(threadId);
+        throw error;
+      });
       store.briefed(id, brief);
       changed();
       return true;
@@ -262,6 +281,9 @@ export default function plugin(bb: BbPluginApi) {
 
   async function save({ id, settings, newChat, group }: { id: string | null; settings: Settings; newChat: boolean; group?: string | null }) {
     await checkAgent(settings);
+    // Agents find channels by name. Two that already share one can still be saved.
+    const taken = id === "everything" || (id && same(need(id).name, settings.name)) ? undefined : nameTaken(settings.name, id);
+    if (taken) throw new Error(`A channel named ${taken.name} already exists${taken.archived ? " and is archived. Restore it instead" : ""}.`);
     if (id === null) {
       const created = store.create(settings, group ?? null);
       changed();
@@ -443,9 +465,12 @@ export default function plugin(bb: BbPluginApi) {
       const inside = (path: string) => session.folder === path || session.folder?.startsWith(`${path}/`);
       const project = projects.find((p) => p.sources.some((source) => "path" in source && source.path && inside(source.path)));
       const everything = need("everything");
+      const base = session.title.slice(0, 56).trim();
+      let name = base;
+      for (let n = 2; nameTaken(name, null); n++) name = `${base} ${n}`;
       const settings: Settings = {
         ...settingsOf(everything),
-        name: session.title.slice(0, 60).trim(),
+        name,
         purpose: `Continues the Claude Code chat that began with: ${session.title}`,
         icon: "Terminal",
         projectId: project?.id ?? PERSONAL_PROJECT,
