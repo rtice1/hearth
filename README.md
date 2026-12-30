@@ -1,6 +1,6 @@
-# Channels for bb
+# Hearth
 
-A plugin for [bb](https://github.com/get-bb/bb) that turns it into one workspace of topic channels. Each channel has its own chat, agent and purpose. Bigger requests become tasks that run in their own chats and come back for your review.
+A personal agentic development environment (ADE), built as a plugin on top of [bb](https://github.com/get-bb/bb). Work is sorted into topic channels. Each channel has its own chat, agent and purpose. Bigger requests become tasks that run in their own chats and come back for your review.
 
 The way of working is inspired by Duet and Raycast Agents. No code was copied from either.
 
@@ -15,7 +15,7 @@ The way of working is inspired by Duet and Raycast Agents. No code was copied fr
 - **Memory:** notes per channel. Notes in Everything reach every channel.
 - **Connectors:** choose which MCP servers each channel may use.
 - **Claude Code chats:** continue a recent one in a new channel.
-- **Hearth:** an optional theme for all of bb, light and dark.
+- **Its own theme:** an optional look for all of bb, light and dark.
 
 ## What you need
 
@@ -28,14 +28,16 @@ The way of working is inspired by Duet and Raycast Agents. No code was copied fr
 
 ```sh
 bb plugin install tasks
-bb plugin install git:https://github.com/tim-mcdonald/bb-channels@main
+bb plugin install git:https://github.com/tim-mcdonald/hearth@main
 ```
 
 Then:
 
-1. Open **Channels** in bb's navigation.
+1. Open **Hearth** in bb's navigation.
 2. Open Everything's settings, choose an agent and a model, and start its chat.
 3. Press **New channel**, or ask Everything to make one.
+
+The plugin's id is still `channels`, from when it had that name. bb keeps its data under that id, so commands use it.
 
 To update:
 
@@ -45,11 +47,11 @@ bb plugin update channels
 
 If a chat then offers **Start new chat**, press it. That is how its agent learns about new abilities. A summary carries over.
 
-To remove it, run `bb plugin remove channels`. This deletes your channels, schedules, notes and other Channels settings.
+To remove it, run `bb plugin remove channels`. This deletes your channels, schedules, notes and other Hearth settings.
 
 ## Optional features
 
-These parts of bb are not on, or not installed, by default. Channels works without them.
+These parts of bb are not on, or not installed, by default. Hearth works without them.
 
 | For | Turn on |
 |---|---|
@@ -70,7 +72,7 @@ These bb plugins are on by default. If you switched one off, you lose what it do
 
 ### Experimental bb APIs
 
-Channels also uses parts of bb's plugin API that are marked experimental. There is nothing to turn on, but a bb update could break them: the sidebar, the badge in the navigation, icons, file previews, diffs, opening terminals and running `gh`. The chat's look also depends on bb's own page markup. [DECISIONS.md](DECISIONS.md) has the details.
+Hearth also uses parts of bb's plugin API that are marked experimental. There is nothing to turn on, but a bb update could break them: the sidebar, the badge in the navigation, icons, file previews, diffs, opening terminals and running `gh`. The chat's look also depends on bb's own page markup. [DECISIONS.md](DECISIONS.md) has the details.
 
 ## Good to know
 
@@ -82,7 +84,7 @@ Channels also uses parts of bb's plugin API that are marked experimental. There 
 
 ### Known limits
 
-- bb's headless browser often stopped partway through a run in testing, also without Channels.
+- bb's headless browser often stopped partway through a run in testing, also without Hearth.
 - Opening and merging pull requests, Auto-fix and signing in to a connector have automated tests at most. They have not been tried against the real services yet.
 - Schedules repeat. There are no one-time ones.
 
@@ -104,13 +106,13 @@ All use Cmd+Option (Ctrl+Alt outside macOS). Change them in bb's Settings, under
 ## Development
 
 ```sh
-git clone https://github.com/tim-mcdonald/bb-channels
-cd bb-channels
+git clone https://github.com/tim-mcdonald/hearth
+cd hearth
 npm install
 bb plugin install .
 ```
 
-bb then runs Channels from this folder. If you already installed it from GitHub, bb asks you to remove that first, which deletes your channels and settings. To keep them, develop against a separate bb with its own `--data-dir`.
+bb then runs Hearth from this folder. If you already installed it from GitHub, bb asks you to remove that first, which deletes your channels and settings. To keep them, develop against a separate bb with its own `--data-dir`.
 
 | Command | What it does |
 |---|---|
@@ -119,7 +121,7 @@ bb then runs Channels from this folder. If you already installed it from GitHub,
 | `npm run typecheck` | Checks the types |
 | `bb plugin doctor .` | Checks the packaging |
 
-After a bb upgrade, run `node scripts/bb-classes.mjs` and rebuild. It reads the `bb-app` npm package, so that must be installed globally at the same version. This keeps bb's own chat styles working inside Channels.
+After a bb upgrade, run `node scripts/bb-classes.mjs` and rebuild. It reads the `bb-app` npm package, so that must be installed globally at the same version. This keeps bb's own chat styles working inside Hearth.
 
 - `server.ts` is the backend and `app.tsx` the interface. `contract.ts` holds the types they share.
 - [DECISIONS.md](DECISIONS.md) records why things work the way they do.

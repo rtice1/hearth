@@ -111,7 +111,7 @@ export function createLibrary(bb: BbPluginApi, store: Store) {
     if (words.join("").length < 2) return [];
     const first = words[0]!;
     const has = (text: string) => words.every((word) => text.toLowerCase().includes(word.toLowerCase()));
-    // shortcut: bb returns its 50 best chats overall, so with many chats outside Channels some of ours can be missed.
+    // shortcut: bb returns its 50 best chats overall, so with many chats outside Hearth some of ours can be missed.
     const chats = await bb.sdk.threads.search({ query: words.join(" "), limitPerGroup: 50 }).catch((error) => {
       bb.log.warn(`Chats were not searched: ${message(error)}`);
       return null;

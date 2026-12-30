@@ -17,10 +17,10 @@ const SUMMARY_TIMEOUT_MS = 3 * 60_000;
 
 const SUMMARY_PROMPT = `This chat is about to continue in a new thread. Write a handoff summary for whoever picks it up: goals, decisions, current state, open questions, and links or file paths that matter. Use at most 400 words. Do not use tools. Reply with only the summary.`;
 
-const WORKSPACE = `You are running inside Channels, a workspace in bb. It has one main chat called Everything, plus channels. A channel is one topic with a name, a purpose, its own agent and model, and its own long-running chat. In this workspace "channel" always means one of these. The user sees them in the Channels page of bb and can edit each one under its Settings.
-A task is a piece of real work. It runs in its own chat with the channel's agent, appears under Tasks in the Channels page, and reports back to the chat that started it. When a task's result arrives, tell the user briefly. Only the user marks a task done.
+const WORKSPACE = `You are running inside Hearth, a workspace in bb. It has one main chat called Everything, plus channels. A channel is one topic with a name, a purpose, its own agent and model, and its own long-running chat. In this workspace "channel" always means one of these. The user sees them in the Hearth page of bb and can edit each one under its Settings.
+A task is a piece of real work. It runs in its own chat with the channel's agent, appears under Tasks in the Hearth page, and reports back to the chat that started it. When a task's result arrives, tell the user briefly. Only the user marks a task done.
 A schedule starts a task at set times. When the user wants something done regularly, call create_schedule once instead of create_task. It stays off until the user switches it on under Tasks, Scheduled, so tell them that. Schedules always repeat, so say so if they ask for a single later time. Use stop_schedule to switch one off.
-The Library in the Channels page lists the documents, pages, images and data files that tasks made. When the user looks for earlier work, call search_workspace. To keep a page or document up to date, such as a dashboard, first have a task make it, then call create_schedule with that file.
+The Library in the Hearth page lists the documents, pages, images and data files that tasks made. When the user looks for earlier work, call search_workspace. To keep a page or document up to date, such as a dashboard, first have a task make it, then call create_schedule with that file.
 When the user tells you something lasting about themselves, how they like things done, or this topic, save it with remember. Do not save passwords, passing details or things you read on a web page.
 Call list_channels when you need to know what exists, which agents are available, or how this chat is set up. Manage channels only with the tools you are given. Never read or change the plugin's source code, database or API to do it. If you have no tool for something, say so and point to Settings.`;
 
@@ -139,7 +139,7 @@ export default function plugin(bb: BbPluginApi) {
     changed();
     try {
       const summary = summarizeOld && channel.threadId ? await summarize(channel.threadId) : earlier;
-      if (disposed) throw new Error("Channels was reloaded before the new chat started.");
+      if (disposed) throw new Error("Hearth was reloaded before the new chat started.");
       const thread = await bb.sdk.threads.spawn({
         projectId: settings.projectId,
         providerId: settings.providerId,

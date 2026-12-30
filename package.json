@@ -7,8 +7,8 @@
     "bbPluginSdk": ">=0.6.343"
   },
   "bb": {
-    "name": "Channels",
-    "description": "One coordinator chat, topic channels, and automatic tasks.",
+    "name": "Hearth",
+    "description": "A workspace for building with agents: channels, tasks, coding, a library and memory.",
     "branding": {
       "icon": "MessageSquare"
     },

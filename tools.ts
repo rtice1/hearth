@@ -29,7 +29,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
   /** The caller is found by its thread, because thread metadata can be forged. */
   function callerOf(threadId: string): Channel {
     const caller = store.list().find((channel) => channel.threadId === threadId);
-    if (!caller) throw new Error("This chat is not a current Channels chat.");
+    if (!caller) throw new Error("This chat is not a current Hearth chat.");
     return caller;
   }
   function everything(threadId: string): Channel {
@@ -96,7 +96,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
   bb.agents.registerTool({
     name: "list_channels",
     description:
-      "Describe this Channels workspace: which chat this is, every channel with its purpose, agent, status and open tasks, and the agents available for new channels.",
+      "Describe this Hearth workspace: which chat this is, every channel with its purpose, agent, status and open tasks, and the agents available for new channels.",
     presentation: { label: { pending: "Checking channels", completed: "Checked channels" } },
     parameters: z.object({}),
     async execute(_input, { threadId }) {
@@ -359,7 +359,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
       const { id } = await save({ id: null, settings, newChat: false, group });
       const started = store.get(id!)?.threadId;
       return `Created the channel ${name} on ${settings.providerId} with ${settings.model}. ${
-        started ? "Its chat is ready in the Channels list." : "Its chat did not start. The user can open the channel to see why and try again."
+        started ? "Its chat is ready in the channel list." : "Its chat did not start. The user can open the channel to see why and try again."
       }`;
     },
   });

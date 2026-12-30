@@ -39,7 +39,7 @@ export type Channel = z.infer<typeof channelSchema>;
 const channelViewSchema = channelSchema.extend({
   status: z.enum(["none", "idle", "working", "needs-input", "failed", "unread", "switching"]),
   error: z.string().nullable(),
-  // The chat started before Channels last changed what it tells agents.
+  // The chat started before Hearth last changed what it tells agents.
   outdated: z.boolean(),
   pastChats: z.array(z.object({ threadId: z.string(), endedAt: z.number() })),
 });
@@ -158,7 +158,7 @@ export const hitSchema = z.object({
   title: z.string(),
   note: z.string(),
   channelId: z.string(),
-  /** Page inside Channels, or null for an old chat, which opens in bb. */
+  /** Page inside Hearth, or null for an old chat, which opens in bb. */
   to: z.string().nullable(),
   threadId: z.string().nullable(),
   at: z.number().nullable(),
@@ -166,7 +166,7 @@ export const hitSchema = z.object({
 export type Hit = z.infer<typeof hitSchema>;
 
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
-/** Everything Channels does without being asked. All of it starts off. */
+/** Everything Hearth does without being asked. All of it starts off. */
 export const proactiveSchema = z.object({
   paused: z.boolean().default(false),
   brief: z.object({ on: z.boolean(), time }).default({ on: false, time: "08:00" }),
