@@ -98,8 +98,8 @@ Written 2026-12-30 from bb 0.52.1 source, raycast.com/agents, and third-party Du
 - **Experimental bb features** carry most of the deeper integration (tabs, thread panels, themes for renderers). A bb update can break them. Each one gets a fallback and a line in DECISIONS.md.
 - **Agents acting unattended** only do what their channel's permission mode allows. Pi has no approval mode, so scheduled work on Pi needs extra care.
 
-## Questions for me
+## Decided on 2026-12-30
 
-1. Start with Phase 6, or with Phase 7?
-2. Can experimental features be used from now on without asking each time, if each has a fallback?
-3. Email and calendar: in or out? Which accounts?
+1. Phase 6 comes first.
+2. Experimental bb features are fine without asking each time, if each has a fallback and a line in DECISIONS.md.
+3. Email and calendar stay out for now.
