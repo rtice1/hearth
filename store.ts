@@ -40,6 +40,8 @@ const COLUMNS = `id, kind, name, purpose, color, provider_id AS providerId, mode
 type Row = Omit<Channel, "archived"> & { archived: number };
 const toChannel = (row: Row): Channel => ({ ...row, archived: row.archived === 1 });
 
+export type Store = ReturnType<typeof openStore>;
+
 export function openStore(storage: BbPluginApi["storage"]) {
   const db = storage.database();
   storage.migrate(db, MIGRATIONS);

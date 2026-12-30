@@ -1,15 +1,22 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { PERSONAL_PROJECT, rpcContract, type Channel, type ChannelView, type Settings } from "./contract";
 import { openStore } from "./store";
+import { registerChannelTools } from "./tools";
 
 const SUMMARY_TIMEOUT_MS = 3 * 60_000;
 
 const SUMMARY_PROMPT = `This chat is about to continue in a new thread. Write a handoff summary for whoever picks it up: goals, decisions, current state, open questions, and links or file paths that matter. Use at most 400 words. Do not use tools. Reply with only the summary.`;
 
+const WORKSPACE = `You are running inside Channels, a workspace in bb. It has one main chat called Everything, plus channels. A channel is one topic with a name, a purpose, its own agent and model, and its own long-running chat. In this workspace "channel" always means one of these. The user sees them in the Channels page of bb and can edit each one under its Settings.
+Call list_channels when you need to know what exists, which agents are available, or how this chat is set up. Manage channels only with the tools you are given. Never read or change the plugin's source code, database or API to do it. If you have no tool for something, say so and point to Settings.`;
+
 function instructionsFor(channel: Pick<Channel, "kind" | "name" | "purpose">): string {
   if (channel.kind === "everything")
-    return "You are my main chat and coordinator. Answer quick questions yourself.";
-  return `This chat is the channel ${JSON.stringify(channel.name)}. Its purpose: ${channel.purpose || "not set yet"}. Keep work here about that purpose. Answer quick questions directly. If a request belongs elsewhere, say so.`;
+    return `${WORKSPACE}
+This chat is Everything. You are the user's main chat and coordinator. Answer quick questions yourself.
+When asked for a new channel, call create_channel straight away. Write a one-sentence purpose from what the user said, and leave out the agent unless they named one. Ask first only if you cannot tell what the channel is about. Use update_channel to rename, repurpose, switch agent, archive or restore one.`;
+  return `${WORKSPACE}
+This chat is the channel ${JSON.stringify(channel.name)}. Its purpose: ${channel.purpose || "not set yet"}. Keep work here about that purpose. Answer quick questions directly. If a request belongs in another channel, say which one. Only Everything can create or change channels.`;
 }
 
 function firstMessage(summary: string | null, continues: boolean): string {
@@ -45,9 +52,10 @@ export default function plugin(bb: BbPluginApi) {
     // Anyone can write metadata, so it only selects a row and never reaches the instructions.
     const channel = store.get(String(pluginMetadata.channelId));
     if (!channel) return { tools: [], skills: [] };
+    const tools = channel.kind === "everything" ? ["list_channels", "create_channel", "update_channel"] : ["list_channels"];
     // A replacement thread starts before its settings are saved.
     const next = thread.id === channel.threadId ? undefined : switching.get(channel.id);
-    return { tools: [], skills: [], instructions: instructionsFor({ ...channel, ...next }) };
+    return { tools, skills: [], instructions: instructionsFor({ ...channel, ...next }) };
   });
 
   async function summarize(threadId: string): Promise<string | null> {
@@ -142,6 +150,45 @@ export default function plugin(bb: BbPluginApi) {
     return thread.latestAttentionAt > (thread.lastReadAt ?? 0) ? "unread" : "idle";
   }
 
+  async function save({ id, settings, newChat }: { id: string | null; settings: Settings; newChat: boolean }) {
+    await checkAgent(settings);
+    if (id === null) {
+      const created = store.create(settings);
+      changed();
+      // The channel exists either way; a failed start is shown on it with a retry.
+      await startChat(need(created), settings, false).catch(() => {});
+      return { result: "saved" as const, id: created };
+    }
+
+    const channel = need(id);
+    if (switching.has(id)) throw new Error("A new chat is being started. Try again when it is ready.");
+    if (channel.kind === "everything") settings = { ...settings, name: channel.name, purpose: "" };
+
+    const live = (await liveThreads([channel])).get(channel.threadId ?? "");
+    if (live && (newChat || NEEDS_NEW_CHAT.some((key) => channel[key] !== settings[key]))) {
+      if (!newChat) return { result: "needs-new-chat" as const, id };
+      if (live.hasPendingInteraction || !["idle", "error"].includes(live.status))
+        throw new Error("The current chat is still working. Wait for it to finish or stop it first.");
+      // Summarizing can take minutes, so the page follows progress through "changed".
+      void startChat(channel, settings, true).catch((error) => bb.log.warn(message(error)));
+      return { result: "switching" as const, id };
+    }
+
+    if (live) {
+      const { model, reasoningLevel, name } = settings;
+      if (model !== channel.model || reasoningLevel !== channel.reasoningLevel || name !== channel.name)
+        await bb.sdk.threads.update({ threadId: live.id, model, reasoningLevel, title: name });
+    }
+    store.update(id, settings);
+    changed();
+    return { result: "saved" as const, id };
+  }
+
+  registerChannelTools(bb, { store, save, status: async (channels) => {
+    const live = await liveThreads(channels);
+    return channels.map((channel) => statusOf(channel, live.get(channel.threadId ?? "")));
+  } });
+
   bb.rpc.register(rpcContract, {
     async list() {
       const channels = store.list();
@@ -186,39 +233,7 @@ export default function plugin(bb: BbPluginApi) {
       };
     },
 
-    async save({ id, settings, newChat }) {
-      await checkAgent(settings);
-      if (id === null) {
-        const created = store.create(settings);
-        changed();
-        // The channel exists either way; a failed start is shown on it with a retry.
-        await startChat(need(created), settings, false).catch(() => {});
-        return { result: "saved" as const, id: created };
-      }
-
-      const channel = need(id);
-      if (switching.has(id)) throw new Error("A new chat is being started. Try again when it is ready.");
-      if (channel.kind === "everything") settings = { ...settings, name: channel.name, purpose: "" };
-
-      const live = (await liveThreads([channel])).get(channel.threadId ?? "");
-      if (live && (newChat || NEEDS_NEW_CHAT.some((key) => channel[key] !== settings[key]))) {
-        if (!newChat) return { result: "needs-new-chat" as const, id };
-        if (live.hasPendingInteraction || !["idle", "error"].includes(live.status))
-          throw new Error("The current chat is still working. Wait for it to finish or stop it first.");
-        // Summarizing can take minutes, so the page follows progress through "changed".
-        void startChat(channel, settings, true).catch((error) => bb.log.warn(message(error)));
-        return { result: "switching" as const, id };
-      }
-
-      if (live) {
-        const { model, reasoningLevel, name } = settings;
-        if (model !== channel.model || reasoningLevel !== channel.reasoningLevel || name !== channel.name)
-          await bb.sdk.threads.update({ threadId: live.id, model, reasoningLevel, title: name });
-      }
-      store.update(id, settings);
-      changed();
-      return { result: "saved" as const, id };
-    },
+    save,
 
     async start_chat({ id }) {
       const channel = need(id);

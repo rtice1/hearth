@@ -58,6 +58,10 @@ async function setup() {
           { id: "claude-code", displayName: "Claude", capabilities: { permissionModes: ["accept-edits", "auto", "full"] } },
           { id: "pi", displayName: "Pi", capabilities: { permissionModes: ["full"] } },
         ],
+        models: async ({ providerId }: any) => ({
+          models: [{ model: `${providerId}-default`, displayName: "Default", isDefault: true, defaultReasoningEffort: "low", supportedReasoningEfforts: [] }],
+          modelLoadError: null,
+        }),
       },
     } as any,
   });
@@ -74,7 +78,15 @@ async function setup() {
         makePluginAgentConfigurationContext({ pluginMetadata, thread: { id: threadId } } as any),
       ),
     );
-  return { harness, statuses, spawn, update, send, call, channels, find, create, instructions };
+  /** Gives Everything a chat on the given settings and returns a way to call tools from any chat. */
+  const tool = async (name: string, input: unknown, threadId: string) =>
+    JSON.stringify(await harness.behavior.callAgentTool(name, input as any, { threadId } as any));
+  const startEverything = async (patch: Partial<Settings> = {}) => {
+    await call("save", { id: "everything", settings: { ...settings, ...patch }, newChat: false });
+    await call("start_chat", { id: "everything" });
+    return (await find("everything")).threadId!;
+  };
+  return { tool, startEverything, harness, statuses, spawn, update, send, call, channels, find, create, instructions };
 }
 
 test("starts with one Everything, which cannot be archived", async () => {
@@ -186,4 +198,55 @@ test("order and settings survive a reload", async () => {
   const { channels } = (await reloaded.harness.behavior.callRpc("list", null)) as { channels: ChannelView[] };
   expect(channels.map((c) => c.id)).toEqual(["everything", b, a]);
   expect(channels[2]).toMatchObject({ purpose: "Plan trips", threadId: "thr_1" });
+});
+
+test("Everything is briefed on the workspace and can create a channel like itself", async () => {
+  const t = await setup();
+  const main = await t.startEverything();
+  expect(await t.instructions({ channelId: "everything" })).toMatch(/create_channel/);
+  await t.tool("create_channel", { name: "bb plugins", purpose: "Build bb plugins" }, main);
+  expect((await t.channels())[1]).toMatchObject({
+    name: "bb plugins", purpose: "Build bb plugins", providerId: "claude-code", model: "sonnet", status: "idle",
+  });
+  expect(await t.tool("list_channels", {}, main)).toContain("Build bb plugins");
+  // A repeated call must not make a second one.
+  await t.tool("create_channel", { name: "BB Plugins", purpose: "x" }, main).catch(() => {});
+  expect(await t.channels()).toHaveLength(2);
+});
+
+test("only the real Everything chat can create channels", async () => {
+  const t = await setup();
+  await t.startEverything();
+  const id = await t.create();
+  const channelThread = (await t.find(id)).threadId!;
+  for (const threadId of [channelThread, "thr_forged"])
+    await t.tool("create_channel", { name: "Nope", purpose: "x" }, threadId).catch(() => {});
+  expect(await t.channels()).toHaveLength(2);
+});
+
+test("Everything cannot create a channel with more access than it has", async () => {
+  const t = await setup();
+  const main = await t.startEverything();
+  await t.tool("create_channel", { name: "Risky", purpose: "x", agent: "Pi" }, main).catch(() => {});
+  expect(await t.channels()).toHaveLength(1);
+});
+
+test("a full-access Everything can create a channel on a more careful agent", async () => {
+  const t = await setup();
+  const main = await t.startEverything({ providerId: "pi", permissionMode: "full" });
+  await t.tool("create_channel", { name: "Careful", purpose: "x", agent: "claude" }, main);
+  expect((await t.channels())[1]).toMatchObject({ providerId: "claude-code", permissionMode: "accept-edits", model: "claude-code-default" });
+});
+
+test("changing a purpose by tool waits for the user's agreement", async () => {
+  const t = await setup();
+  const main = await t.startEverything();
+  const id = await t.create();
+  const change = { channel: "travel", purpose: "Trains only" };
+  expect(await t.tool("update_channel", change, main)).toContain("Nothing was changed");
+  expect(await t.find(id)).toMatchObject({ purpose: "Plan trips" });
+  await t.tool("update_channel", { ...change, user_agreed_to_new_chat: true }, main);
+  await vi.waitFor(async () => expect((await t.find(id)).purpose).toBe("Trains only"));
+  await t.tool("update_channel", { channel: "Travel", archived: true }, main);
+  expect(await t.find(id)).toMatchObject({ archived: true });
 });
