@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { experimental_FilePreview as FilePreview, useBbNavigate, useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
+import { experimental_FilePreview as FilePreview, useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
@@ -44,7 +44,6 @@ export function LibraryPage({ library, channels, channel, focus, open }: {
   open: (subPath: string) => void;
 }) {
   const rpc = useRpc<typeof rpcContract>();
-  const navigate = useBbNavigate();
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -122,7 +121,7 @@ export function LibraryPage({ library, channels, channel, focus, open }: {
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
         {problem && <Problem>{problem}</Problem>}
         {searching ? (
-          <Hits hits={hits} failed={!!error} channelOf={channelOf} onOpen={(hit) => (hit.to !== null ? open(hit.to) : navigate.toThread(hit.threadId!))} />
+          <Hits hits={hits} failed={!!error} channelOf={channelOf} onOpen={(hit) => open(hit.to ?? `chat/${hit.threadId}`)} />
         ) : !library.items ? (
           !problem && <ListLoadingPlaceholder label="Loading library" />
         ) : shown.length === 0 ? (

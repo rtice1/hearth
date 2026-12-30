@@ -1,6 +1,6 @@
 import type { PluginAppBuilder } from "@get-bb/plugin-sdk/app";
 
-const PANEL = "channels";
+export const PANEL = "channels";
 
 /** What the open Hearth page shows, for commands that act on it. The page keeps it current. */
 export const page = {

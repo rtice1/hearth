@@ -158,7 +158,7 @@ export const hitSchema = z.object({
   title: z.string(),
   note: z.string(),
   channelId: z.string(),
-  /** Page inside Hearth, or null for an old chat, which opens in bb. */
+  /** Page inside Hearth, or null for an old chat. */
   to: z.string().nullable(),
   threadId: z.string().nullable(),
   at: z.number().nullable(),
@@ -256,6 +256,8 @@ export const rpcContract = defineRpcContract({
   remove_item: { input: idInput, output: z.null() },
   /** Sends a change request to the chat that made the file. */
   ask_item: { input: idInput.extend({ text: z.string().trim().min(1).max(20000) }), output: z.null() },
+  /** The page of a chat in Hearth. `to` is null when it has none of its own. */
+  chat_page: { input: z.object({ threadId: z.string() }), output: z.object({ to: z.string().nullable(), title: z.string(), channelId: z.string().nullable() }) },
   search: { input: z.object({ query: z.string().max(200) }), output: z.object({ hits: z.array(hitSchema) }) },
   proactive: { input: z.null(), output: proactiveSchema },
   set_proactive: { input: proactiveSchema, output: z.null() },

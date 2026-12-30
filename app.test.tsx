@@ -47,6 +47,7 @@ const render = (subPath: string, save?: (input: any) => unknown, component = app
       remove_memory: (input: unknown) => (actions.push(input), null),
       connectors: () => ({ connectors: [{ id: "c_notes", name: "Notes", url: "https://notes.test/mcp", needsSignIn: false, on: true }], problem: null }),
       set_connector: (input: unknown) => (actions.push(input), null),
+      chat_page: ({ threadId }: { threadId: string }) => threadId === "thr_old_task" ? { to: "task/k1", title: "x", channelId: "c1" } : { to: null, title: "Review of Fix add", channelId: "c1" },
       sessions: () => ({ sessions: [{ id: "s9", title: "Fix the login page", folder: "/work/app", at: 1 }] }),
       import_session: (input: unknown) => (actions.push(input), { id: "c2" }),
       code: () => ({
@@ -347,4 +348,37 @@ test("a Claude Code chat is sent to an agent only after a second tap that names 
   await waitFor(() => expect(JSON.stringify(page.inspection.navigateCalls)).toContain("c2"));
   expect(actions).toEqual([{ id: "s9" }]);
   page.lifecycle.unmount();
+});
+
+test("links to chats inside a page stay in Hearth", async () => {
+  const page = render("task/k1");
+  const back = await page.findByRole("button", { name: "Back" });
+  const click = (href: string, init = {}) => {
+    const link = document.createElement("a");
+    link.href = href;
+    back.closest("section")!.append(link);
+    const stayed = !fireEvent.click(link, init);
+    link.remove();
+    return [stayed, JSON.stringify(page.inspection.navigateCalls.at(-1) ?? null)] as const;
+  };
+  // Everything and Travel share this chat in the test data.
+  expect(click("/threads/thr_1")).toEqual([true, expect.stringContaining('"everything"')]);
+  expect(click("/projects/p1/threads/thr_9#message=4")).toEqual([true, expect.stringContaining('"task/k1"')]);
+  expect(click("/projects/p1/threads/thr_else")).toEqual([true, expect.stringContaining('"chat/thr_else"')]);
+  const before = page.inspection.navigateCalls.length;
+  // A new tab, another site and the rest of bb are left alone.
+  expect(click("/threads/thr_1", { metaKey: true })[0]).toBe(false);
+  expect(click("https://example.com/threads/thr_1")[0]).toBe(false);
+  expect(click("/projects/p1")[0]).toBe(false);
+  expect(page.inspection.navigateCalls.length).toBe(before);
+  page.lifecycle.unmount();
+});
+
+test("a chat without a page of its own opens in Hearth, and an older task's chat leads to the task", async () => {
+  const page = render("chat/thr_review");
+  await page.findByRole("heading", { name: /Review of Fix add/ });
+  page.lifecycle.unmount();
+  const old = render("chat/thr_old_task");
+  await waitFor(() => expect(JSON.stringify(old.inspection.navigateCalls)).toContain('"task/k1"'));
+  old.lifecycle.unmount();
 });

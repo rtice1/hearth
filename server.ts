@@ -435,6 +435,16 @@ export default function plugin(bb: BbPluginApi) {
       return null;
     },
 
+    async chat_page({ threadId }) {
+      const link = store.links.byThread(threadId);
+      if (link) return { to: `task/${link.id}`, title: link.title, channelId: link.channelId };
+      const channel = store.get(store.channelOfChat(threadId) ?? "");
+      if (channel) return { to: channel.threadId === threadId ? channel.id : null, title: `${channel.name}, past chat`, channelId: channel.id };
+      const reviewed = store.links.get(store.reviews.byThread(threadId)?.linkId ?? "");
+      if (reviewed) return { to: null, title: `Review of ${reviewed.title}`, channelId: reviewed.channelId };
+      return { to: null, title: (await bb.sdk.threads.get({ threadId })).title ?? "Chat", channelId: null };
+    },
+
     search: async ({ query }) => ({ hits: await library.search(query) }),
 
     async save_schedule({ id, channelId, ...input }) {
