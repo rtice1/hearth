@@ -15,7 +15,7 @@ const TYPES = { all: "All", document: "Documents", page: "Pages", image: "Images
 const ICONS: Record<ItemView["type"], string> = { document: "FileText", page: "Globe", image: "Palette", data: "ChartColumn", other: "Code" };
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 /** bb serves the file itself here, in a sandbox. */
-const rawUrl = ({ hostId, path }: ItemView) => `/api/v1/hosts/${encodeURIComponent(hostId)}/files/${path.split("/").map(encodeURIComponent).join("/")}`;
+const rawUrl = ({ hostId, path }: ItemView) => `/api/v1/hosts/${encodeURIComponent(hostId)}/files/${path.replace(/^\//, "").split("/").map(encodeURIComponent).join("/")}`;
 
 export function useLibrary() {
   const rpc = useRpc<typeof rpcContract>();
@@ -96,7 +96,7 @@ export function LibraryPage({ library, channels, channel, focus, open }: {
             aria-label="Search channels, chats, tasks and files"
             placeholder="Search channels, chats, tasks and files"
             autoFocus={focus}
-            className="h-11 rounded-full bg-card pl-10 pr-4"
+            className={cn("h-11 rounded-full bg-card pl-10 pr-4", TOUCH)}
             value={query}
             maxLength={200}
             onChange={(e) => setQuery(e.target.value)}
@@ -156,7 +156,7 @@ function Card({ item, channel, onClick }: { item: ItemView; channel?: ChannelVie
           // Scripts stay off in the small preview, so a wall of cards runs nothing.
           <iframe title="" src={`${rawUrl(item)}?v=${item.updatedAt}`} sandbox="" loading="lazy" tabIndex={-1} className="pointer-events-none h-[400%] w-[400%] origin-top-left scale-25 bg-white" />
         ) : item.excerpt ? (
-          <span className="block p-3 text-xs leading-4 text-muted-foreground">{item.excerpt}</span>
+          <span className="block break-words p-3 text-xs leading-4 text-muted-foreground">{item.excerpt}</span>
         ) : (
           <Icon name={ICONS[item.type]} className="absolute inset-0 m-auto size-8 text-muted-foreground" />
         )}
@@ -263,7 +263,7 @@ export function ItemPage({ item, channel, open, onBack }: { item: ItemView; chan
             <IconButton icon={item.pinned ? "PinOff" : "Pin"} label={item.pinned ? "Unpin" : "Pin"} onClick={() => void run(update({ pinned: !item.pinned }))} />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" aria-label="File actions" className="size-7 shrink-0 text-muted-foreground max-md:pointer-coarse:size-11">
+                <Button variant="ghost" size="icon" aria-label="More" className="size-7 shrink-0 text-muted-foreground max-md:pointer-coarse:size-11">
                   <Icon name="MoreHorizontal" />
                 </Button>
               </DropdownMenuTrigger>
@@ -310,7 +310,7 @@ export function ItemPage({ item, channel, open, onBack }: { item: ItemView; chan
           >
             {note && <p role="status" className="px-2 text-xs text-muted-foreground">{note}</p>}
             <div className="relative">
-              <Input aria-label="Ask for a change" placeholder="Ask for a change" className="h-11 rounded-full bg-card pl-4 pr-12" value={text} maxLength={20000} onChange={(e) => setText(e.target.value)} />
+              <Input aria-label="Ask for a change" placeholder="Ask for a change" className={cn("h-11 rounded-full bg-card pl-4 pr-12", TOUCH)} value={text} maxLength={20000} onChange={(e) => setText(e.target.value)} />
               {text.trim() && (
                 <Button type="submit" size="icon" aria-label="Send" disabled={pending} className="absolute right-1 top-1 size-9 rounded-full">
                   <Icon name="ArrowUp" />

@@ -45,8 +45,15 @@ export function createLibrary(bb: BbPluginApi, store: Store) {
     const flat = (each: typeof rows): typeof rows => each.flatMap((row) => (row.kind === "turn" ? flat(row.children ?? []) : [row]));
     const full = (path: string) => (isAbsolute(path) ? path : root && join(root, path));
     const found = new Map<string, string | undefined>();
-    // Handed in by name only, so it must be in the task's own folder. Otherwise an agent could show itself any file.
-    if (root) for (const path of paths.parse(JSON.parse(link.files))) found.set(full(path)!, root);
+    // Handed in by name only, so it must be in one of the task's own folders. Otherwise an agent could show itself any file.
+    const handed = paths.parse(JSON.parse(link.files));
+    // bb also gives every chat a folder for files that are not part of a project.
+    const storage = handed.length ? (await bb.sdk.threads.storageLocation({ threadId }).catch(() => null))?.storageRootPath : undefined;
+    for (const each of handed) {
+      const path = full(each);
+      const home = path && [root, storage].find((folder) => folder && path.startsWith(`${folder}/`));
+      if (home) found.set(path, home);
+    }
     // A code project's files are the project, not output. There only what is handed in counts.
     if (store.get(link.channelId)!.projectId === PERSONAL_PROJECT)
       for (const row of flat(rows)) {
@@ -71,7 +78,7 @@ export function createLibrary(bb: BbPluginApi, store: Store) {
         channelId: link.channelId,
         text: (type === "page" ? squash(plain(content)) : content).slice(0, TEXT_MAX),
         hash: file.sha256,
-        updatedAt: Math.min(file.modifiedAtMs ?? Date.now(), Date.now()),
+        updatedAt: Math.round(Math.min(file.modifiedAtMs ?? Date.now(), Date.now())),
       };
       if (known) store.library.refresh(known.id, entry);
       else store.library.create({ ...entry, hostId, path, title: titleOf(path, content), type, createdAt: Date.now() });
@@ -125,6 +132,8 @@ export function createLibrary(bb: BbPluginApi, store: Store) {
       const channelId = link?.channelId ?? store.channelOfChat(thread.id);
       const channel = channelId && store.get(channelId);
       if (!channel) return [];
+      // The task itself is already listed.
+      if (link && tasks.some((t) => t.to === `task/${link.id}`)) return [];
       const current = channel.threadId === thread.id;
       return [{
         kind: "chat", title: link?.title ?? channel.name, note: around(match.text, first), channelId: channel.id,

@@ -84,6 +84,7 @@ async function setup() {
         archive,
         markRead,
         get: async ({ threadId }: any) => ({ id: threadId, environmentId: "env_1" }),
+        storageLocation: async ({ threadId }: any) => ({ hostId: "host_1", storageRootPath: `/store/${threadId}` }),
         search: async () => ({ active: { results: found }, archived: { results: [] } }),
         timeline: async ({ threadId }: any) => ({ rows: chats.get(threadId) ?? [] }),
         output: async ({ threadId }: any) => ({ output: chats.get(threadId)?.at(-1)?.text ?? null }),
@@ -791,11 +792,11 @@ test("the library collects what a task made, once, and follows its changes", asy
 
 test("a code channel lists only files handed in from the task's own folder", async () => {
   const t = await withTask({ projectId: "proj_code" });
-  for (const path of ["/work/README.md", "/work/report.html", "/home/secret.txt"]) t.disk.set(path, "<title>Report</title>");
+  for (const path of ["/work/README.md", "/work/report.html", "/home/secret.txt", "/store/thr_2/more.html", "/store/thr_9/other.html"]) t.disk.set(path, "<title>Report</title>");
   t.rows("thr_2", [wrote("README.md")]);
-  await t.tool("finish_task", { summary: "Done", files: ["report.html", "/home/secret.txt", "../home/secret.txt"] }, "thr_2");
+  await t.tool("finish_task", { summary: "Done", files: ["report.html", "/home/secret.txt", "../home/secret.txt", "/store/thr_2/more.html", "/store/thr_9/other.html"] }, "thr_2");
   await t.goQuiet();
-  expect((await t.items()).map((i: any) => i.title)).toEqual(["Report"]);
+  expect((await t.items()).map((i: any) => i.path).sort()).toEqual(["/store/thr_2/more.html", "/work/report.html"]);
 });
 
 test("asking for a change reopens the task, and a refresh does not", async () => {

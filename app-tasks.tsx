@@ -229,7 +229,7 @@ function AddTask({ channel, focus }: { channel: ChannelView; focus?: boolean }) 
           data-channels-add-task=""
           autoFocus={focus}
           placeholder="Add a task"
-          className="h-11 rounded-full bg-card pl-4 pr-12"
+          className={cn("h-11 rounded-full bg-card pl-4 pr-12", TOUCH)}
           value={text}
           maxLength={20000}
           onChange={(e) => setText(e.target.value)}
