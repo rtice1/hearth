@@ -98,6 +98,43 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
   });
 
   bb.agents.registerTool({
+    name: "channel_status",
+    description:
+      "Find out what is going on. Without a channel: every channel's summary and open tasks. With one: also its last reply and recent task results.",
+    presentation: { label: { pending: "Checking status", completed: "Checked status" } },
+    parameters: z.object({ channel: z.string().optional().describe("Channel name. Omit for all channels.") }),
+    async execute({ channel: name }, { threadId }) {
+      if (callerOf(threadId).kind !== "everything") throw new Error("Only the Everything chat can check other channels.");
+      const all = store.list().filter((c) => c.kind === "channel");
+      const channels = all.filter((c) => (name ? same(c.name, name) : !c.archived));
+      if (name && !channels.length) throw new Error(`No channel named ${name}. Channels: ${names(all)}.`);
+      const [statuses, found] = await Promise.all([
+        status(channels),
+        tasks.view(name ? channels[0]!.id : null).catch(() => null),
+      ]);
+      const lastReply =
+        name && channels[0]!.threadId
+          ? (await bb.sdk.threads.output({ threadId: channels[0]!.threadId }).catch(() => null))?.output
+          : undefined;
+      return JSON.stringify({
+        ...(found ? {} : { note: "Tasks could not be loaded." }),
+        channels: channels.map((c, i) => ({
+          name: c.name,
+          purpose: c.purpose.slice(0, 300),
+          status: statuses[i],
+          summary: c.summary,
+          summary_updated: c.summaryUpdatedAt && new Date(c.summaryUpdatedAt).toISOString(),
+          ...(lastReply ? { last_reply: lastReply.slice(0, 2000) } : {}),
+          tasks: found
+            ?.filter((t) => t.channelId === c.id && (name || (t.state !== "done" && t.state !== "canceled")))
+            .slice(0, 20)
+            .map(({ key, title, state, summary }) => ({ key, title, state, ...(name && summary ? { result: summary.slice(0, 1000) } : {}) })),
+        })),
+      });
+    },
+  });
+
+  bb.agents.registerTool({
     name: "create_task",
     description: "Start a piece of real work in its own chat. It reports back here when it finishes.",
     // Antigravity hides unmarked tools behind a search, and starting tasks must not depend on finding this one.

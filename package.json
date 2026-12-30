@@ -18,6 +18,7 @@
   },
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.343",
+    "@radix-ui/react-select": "^2.4.2",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/better-sqlite3": "^9.6.0",
@@ -25,11 +26,14 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "better-sqlite3": "^13.0.3",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
     "cron-parser": "^5.12.1",
     "hono": "^4.13.28",
     "jsdom": "^31.3.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.3",
     "typescript": "^5.7.0",
     "vitest": "^5.1.2"
   },
@@ -40,6 +44,7 @@
     "build": "bb plugin build"
   },
   "dependencies": {
+    "@radix-ui/react-slot": "^1.5.6",
     "zod": "^4.6.7"
   }
 }
