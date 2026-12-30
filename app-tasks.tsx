@@ -4,7 +4,9 @@ import type { ChannelView, rpcContract, TaskView } from "./contract";
 import { Button } from "@/components/ui/button";
 import { EmptyStatePanel } from "@/components/ui/empty-state";
 import { ListLoadingPlaceholder } from "@/components/ui/list-loading-placeholder";
-import { Attention, Bar, messageOf, Picker, Problem, Row, SectionLabel, TOUCH, Working } from "./ui";
+import { Icon } from "@/components/ui/icon";
+import { cn } from "@/lib/utils";
+import { Bar, messageOf, Problem, Row, Spinner, TOUCH } from "./ui";
 
 // In the order they are listed: what needs the user comes first.
 const STATES: Record<TaskView["state"], string> = {
@@ -40,68 +42,87 @@ export function useTasks(subPath: string) {
   return { tasks, error, refetch, waiting };
 }
 
-function State({ state }: { state: TaskView["state"] }) {
-  if (state === "working") return <Working label={STATES.working} />;
-  if (WAITING.includes(state)) return <Attention>{STATES[state]}</Attention>;
-  return <span className="shrink-0 text-xs text-muted-foreground">{STATES[state]}</span>;
+const LOOK: Record<Exclude<TaskView["state"], "working">, { icon: string; color: string }> = {
+  "needs-input": { icon: "CircleQuestion", color: "text-attention" },
+  review: { icon: "CircleCheck", color: "text-success" },
+  failed: { icon: "AlertCircle", color: "text-destructive-text" },
+  stopped: { icon: "Pause", color: "text-attention" },
+  done: { icon: "Check", color: "text-muted-foreground" },
+  canceled: { icon: "CircleX", color: "text-muted-foreground" },
+};
+
+function StateIcon({ state }: { state: TaskView["state"] }) {
+  return (
+    <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-surface-recessed">
+      {state === "working" ? (
+        <Spinner label={STATES.working} />
+      ) : (
+        <Icon name={LOOK[state].icon} aria-hidden="true" className={cn("size-4", LOOK[state].color)} />
+      )}
+    </span>
+  );
 }
 
-export function TaskList({ tasks, error, channels, open }: {
+const TABS = ["Active", "Resolved"] as const;
+
+/** One channel's tasks, or everyone's when `channelId` is null. */
+export function TaskList({ tasks, error, channels, channelId, selectedId, open }: {
   tasks: TaskView[] | null;
   error: string | null;
   channels: ChannelView[];
+  channelId: string | null;
+  selectedId?: string;
   open: (subPath: string) => void;
 }) {
-  const [channelId, setChannelId] = useState("all");
-  const channelOf = (id: string) => channels.find((c) => c.id === id);
-  const shown = tasks?.filter((t) => channelId === "all" || t.channelId === channelId) ?? [];
+  const [tab, setTab] = useState<(typeof TABS)[number]>("Active");
+  const nameOf = (id: string) => channels.find((c) => c.id === id)?.name;
+  const shown = tasks?.filter((t) => (!channelId || t.channelId === channelId) && isClosed(t) === (tab === "Resolved")) ?? [];
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-3xl space-y-4 p-4 md:p-5">
-        {error && <Problem>{error}</Problem>}
-        <Picker
-          label="Channel"
-          className="w-full @3xl:w-56"
-          value={channelId}
-          options={[{ id: "all", name: "All channels" }, ...channels.filter((c) => c.kind === "channel")]}
-          onChange={setChannelId}
-        />
-        {!tasks && !error && <ListLoadingPlaceholder label="Loading tasks" />}
-        {tasks && !error && shown.length === 0 && (
-          <EmptyStatePanel>No tasks yet. Ask for something bigger than a quick question and one starts here.</EmptyStatePanel>
-        )}
-        {ORDER.map((state) => {
-          const group = shown.filter((t) => t.state === state);
-          return (
-            group.length > 0 && (
-              <section key={state} aria-label={STATES[state]}>
-                <SectionLabel>
-                  {STATES[state]} ({group.length})
-                </SectionLabel>
-                <ul>
-                  {group.map((task) => (
+    <div className="mx-auto min-h-0 w-full max-w-3xl flex-1 space-y-4 overflow-y-auto p-3">
+      <div className="flex gap-1">
+        {TABS.map((each) => (
+          <Button key={each} size="sm" variant="ghost" className={TOUCH} aria-pressed={tab === each} onClick={() => setTab(each)}>
+            {each}
+          </Button>
+        ))}
+      </div>
+      {error && <Problem>{error}</Problem>}
+      {!tasks && !error && <ListLoadingPlaceholder label="Loading tasks" />}
+      {tasks && !error && shown.length === 0 && (
+        <EmptyStatePanel>
+          {tab === "Active" ? "Nothing in progress. Ask for something bigger than a quick question and it starts here." : "Finished tasks appear here."}
+        </EmptyStatePanel>
+      )}
+      {ORDER.map((state) => {
+        const group = shown.filter((t) => t.state === state);
+        return (
+          group.length > 0 && (
+            <section key={state} aria-label={STATES[state]}>
+              <h3 className="px-2 pb-1 text-xs font-medium">
+                {STATES[state]} <span className="text-muted-foreground">{group.length}</span>
+              </h3>
+              <ul className="space-y-0.5">
+                {group.map((task) => {
+                  const note = task.error ?? task.summary;
+                  return (
                     <li key={task.id}>
-                      <Row onClick={() => open(`task/${task.id}`)}>
-                        <span
-                          aria-hidden="true"
-                          className="size-3.5 shrink-0 rounded-sm"
-                          style={{ background: channelOf(task.channelId)?.color }}
-                        />
+                      <Row active={task.id === selectedId} onClick={() => open(`task/${task.id}`)}>
+                        <StateIcon state={task.state} />
                         <span className="min-w-0 flex-1">
                           <span className="block truncate">{task.title}</span>
                           <span className="block truncate text-xs text-muted-foreground">
-                            {[task.key, channelOf(task.channelId)?.name, task.error].filter(Boolean).join(" / ")}
+                            {[!channelId && nameOf(task.channelId), task.key, note].filter(Boolean).join(" \u00b7 ")}
                           </span>
                         </span>
                       </Row>
                     </li>
-                  ))}
-                </ul>
-              </section>
-            )
-          );
-        })}
-      </div>
+                  );
+                })}
+              </ul>
+            </section>
+          )
+        );
+      })}
     </div>
   );
 }
@@ -126,7 +147,8 @@ export function TaskChat({ task, refetch }: { task: TaskView; refetch: () => voi
   return (
     <>
       <Bar>
-        <State state={task.state} />
+        <StateIcon state={task.state} />
+        <span>{STATES[task.state]}</span>
         <span className="flex-1" />
         {!isClosed(task) && (
           <>

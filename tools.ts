@@ -187,10 +187,11 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
     parameters: z.object({
       name: settingsSchema.shape.name.describe("Short topic name"),
       purpose: settingsSchema.shape.purpose.min(1).describe("One or two sentences on what belongs in this channel"),
+      icon: settingsSchema.shape.icon.optional().describe("The icon that suits the topic best"),
       agent: z.string().optional().describe("Agent name or id from list_channels. Omit unless the user named one."),
       model: z.string().optional().describe("Model name or id. Omit unless the user named one."),
     }),
-    async execute({ name, purpose, agent, model }, { threadId }) {
+    async execute({ name, purpose, icon, agent, model }, { threadId }) {
       const caller = everything(threadId);
       const channels = store.list();
       const existing = channels.find((c) => same(c.name, name));
@@ -201,6 +202,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
         name,
         purpose,
         color: COLORS[channels.length % COLORS.length]!,
+        icon: icon ?? "MessageSquare",
         projectId: caller.projectId,
         machineId: caller.machineId,
         ...(await agentSettings(caller, caller, { agent, model })),
@@ -222,6 +224,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
       channel: z.string().describe("Current channel name"),
       name: settingsSchema.shape.name.optional(),
       purpose: settingsSchema.shape.purpose.min(1).optional(),
+      icon: settingsSchema.shape.icon.optional(),
       agent: z.string().optional(),
       model: z.string().optional(),
       archived: z.boolean().optional().describe("true to archive, false to restore"),
@@ -237,11 +240,12 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, stat
         throw new Error(`A channel named ${input.name} already exists.`);
 
       const done: string[] = [];
-      if (input.name || input.purpose || input.agent || input.model) {
+      if (input.name || input.purpose || input.icon || input.agent || input.model) {
         const settings: Settings = {
           name: input.name ?? target.name,
           purpose: input.purpose ?? target.purpose,
           color: target.color,
+          icon: input.icon ?? target.icon,
           projectId: target.projectId,
           machineId: target.machineId,
           ...(await agentSettings(target, caller, input)),

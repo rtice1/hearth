@@ -5,7 +5,7 @@ import { expect, test } from "vitest";
 
 const app = await loadPluginApp(() => import("./app"));
 const channel = {
-  id: "c1", kind: "channel", name: "Travel", purpose: "Plan trips", color: "#3b82f6",
+  id: "c1", kind: "channel", name: "Travel", purpose: "Plan trips", color: "#3b82f6", icon: "Globe",
   providerId: "claude-code", model: "sonnet", reasoningLevel: "medium", permissionMode: "accept-edits",
   projectId: "proj_personal", machineId: null, threadId: "thr_1", archived: false,
   status: "needs-input", error: null, outdated: false, pastChats: [], summary: null, summaryUpdatedAt: null,
@@ -16,8 +16,8 @@ const task = {
   summary: "Done", error: null, threadId: "thr_9", createdAt: 1,
 };
 const actions: unknown[] = [];
-const render = (subPath: string, save?: (input: any) => unknown) =>
-  renderSlot(app.navPanels[0]!, { subPath }, {
+const render = (subPath: string, save?: (input: any) => unknown, component = app.navPanels[0]!.component) =>
+  renderSlot({ ...app.navPanels[0]!, component }, { subPath }, {
     rpc: {
       list: () => ({ channels: [everything, channel] }),
       summary_settings: () => ({ model: { providerId: "claude-code", model: "sonnet" }, error: "Out of credit" }),
@@ -36,16 +36,23 @@ const render = (subPath: string, save?: (input: any) => unknown) =>
     } as any,
   });
 
-test("opens a chat from the list, and Back replaces it", async () => {
-  const list = render("");
-  fireEvent.click(await list.findByRole("button", { name: /Travel.*Needs input/ }));
+const renderSidebar = (subPath: string) => render(subPath, undefined, app.navPanels[0]!.experimental_sidebar!);
+
+test("the sidebar opens channels and shows what waits in each", async () => {
+  const list = renderSidebar("");
+  const travel = await list.findByRole("button", { name: /Travel.*Needs input.*2 tasks waiting/ });
+  // An empty address is Everything.
+  expect(list.getByRole("button", { name: /^Everything/ }).getAttribute("aria-current")).toBe("page");
+  fireEvent.click(travel);
   expect(JSON.stringify(list.inspection.navigateCalls)).toContain("c1");
   list.lifecycle.unmount();
+});
 
-  const chat = render("c1");
-  fireEvent.click(await chat.findByRole("button", { name: /Back/ }));
-  expect(JSON.stringify(chat.inspection.navigateCalls)).toContain('"replace":true');
-  chat.lifecycle.unmount();
+test("Back from settings replaces the page", async () => {
+  const page = render("c1/settings");
+  fireEvent.click(await page.findByRole("button", { name: "Back" }));
+  expect(JSON.stringify(page.inspection.navigateCalls)).toContain('"replace":true');
+  page.lifecycle.unmount();
 });
 
 test("a change that needs a new chat is confirmed before it is sent", async () => {
@@ -61,21 +68,23 @@ test("a change that needs a new chat is confirmed before it is sent", async () =
   page.lifecycle.unmount();
 });
 
-test("an unknown deep link falls back to the list", async () => {
-  const list = render("missing");
-  await list.findByRole("button", { name: "New channel" });
-  expect(list.queryByRole("button", { name: /Back/ })).toBeNull();
-  list.lifecycle.unmount();
+test("an unknown address opens Everything", async () => {
+  const page = render("missing");
+  await page.findByRole("heading", { name: "Everything" });
+  page.lifecycle.unmount();
 });
 
-test("tasks are grouped by state, and a reviewed one can be marked done", async () => {
-  const list = render("tasks");
-  await list.findByText("2 waiting for you");
-  // The channel shows its own waiting task too.
-  await list.findByRole("button", { name: /Travel.*2 tasks.*Needs input/ });
-  const headings = (await list.findAllByRole("heading", { level: 3 })).map((h) => h.textContent).filter((h) => h !== "Channels");
-  expect(headings).toEqual(["Ready for review (1)", "Stopped, not handed in (1)", "Working (1)"]);
+test("tasks are grouped by state, kept to their channel, and a reviewed one can be marked done", async () => {
+  const headings = async (page: ReturnType<typeof render>) =>
+    (await page.findAllByRole("heading", { level: 3 })).map((h) => h.textContent);
+  const list = render("tasks/c1");
+  expect(await headings(list)).toEqual(["Ready for review 1", "Stopped, not handed in 1", "Working 1"]);
+  fireEvent.click(list.getByRole("button", { name: "Resolved" }));
+  await list.findByText("Finished tasks appear here.");
   list.lifecycle.unmount();
+  const other = render("tasks/everything");
+  await other.findByText(/Nothing in progress/);
+  other.lifecycle.unmount();
 
   const page = render("task/k1");
   fireEvent.click(await page.findByRole("button", { name: "Mark done" }));
