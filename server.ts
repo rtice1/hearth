@@ -26,7 +26,8 @@ This chat is Everything. You are the user's main chat and coordinator: you route
 ${TASK_RULE}
 Put each task in the channel whose purpose fits. If no channel fits, or you cannot tell what the user wants, ask one short question and start nothing.
 When asked what is going on, or about a channel's progress or results, call channel_status and answer from it.
-When asked for a new channel, call create_channel straight away. Write a one-sentence purpose from what the user said, and leave out the agent unless they named one. Ask first only if you cannot tell what the channel is about. Use update_channel to rename, repurpose, switch agent, archive or restore one.`;
+When asked for a new channel, call create_channel straight away. Write a one-sentence purpose from what the user said, and leave out the agent unless they named one. Ask first only if you cannot tell what the channel is about. Use update_channel to rename, repurpose, switch agent, archive or restore one.
+Channels can sit in named groups, which only tidy the channel list. Put a channel in a group, with create_channel or update_channel, only when the user asks.`;
   return `${WORKSPACE}
 This chat is the channel ${JSON.stringify(channel.name)}. Its purpose: ${channel.purpose || "not set yet"}. Keep work here about that purpose.
 ${TASK_RULE}
@@ -174,10 +175,10 @@ export default function plugin(bb: BbPluginApi) {
     return thread.latestAttentionAt > (thread.lastReadAt ?? 0) ? "unread" : "idle";
   }
 
-  async function save({ id, settings, newChat }: { id: string | null; settings: Settings; newChat: boolean }) {
+  async function save({ id, settings, newChat, group }: { id: string | null; settings: Settings; newChat: boolean; group?: string | null }) {
     await checkAgent(settings);
     if (id === null) {
-      const created = store.create(settings);
+      const created = store.create(settings, group ?? null);
       changed();
       // The channel exists either way; a failed start is shown on it with a retry.
       await startChat(need(created), settings, false).catch(() => {});
@@ -304,6 +305,24 @@ export default function plugin(bb: BbPluginApi) {
 
     move({ id, by }) {
       store.move(id, by);
+      changed();
+      return null;
+    },
+
+    set_group({ id, group }) {
+      store.setGroup(id, group);
+      changed();
+      return null;
+    },
+
+    rename_group({ group, name }) {
+      store.renameGroup(group, name);
+      changed();
+      return null;
+    },
+
+    move_group({ group, by }) {
+      store.moveGroup(group, by);
       changed();
       return null;
     },

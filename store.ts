@@ -55,10 +55,13 @@ const MIGRATIONS = [
   `ALTER TABLE channels ADD COLUMN active_at INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE channels ADD COLUMN icon TEXT NOT NULL DEFAULT 'MessageSquare'`,
   `UPDATE channels SET icon = 'Layers', color = CASE color WHEN '#6b7280' THEN '#d9693f' ELSE color END WHERE id = 'everything'`,
+  `ALTER TABLE channels ADD COLUMN group_name TEXT`,
+  // Briefing 3 only taught Everything about groups, so the other chats need no fresh start.
+  `UPDATE channels SET briefing = 3 WHERE kind = 'channel' AND briefing = 2`,
 ];
 
 /** Raise this when instructions or tools change, so older chats offer a fresh start. */
-export const BRIEFING = 2;
+export const BRIEFING = 3;
 
 const LINK_COLUMNS = `id, request_key AS requestKey, channel_id AS channelId, origin_thread_id AS originThreadId,
   title, instructions, done_when AS doneWhen, task_id AS taskId, task_key AS taskKey, thread_id AS threadId,
@@ -95,7 +98,7 @@ export type TaskLink = {
 const COLUMNS = `id, kind, name, purpose, color, icon, provider_id AS providerId, model,
   reasoning_level AS reasoningLevel, permission_mode AS permissionMode,
   bb_project_id AS projectId, machine_id AS machineId, thread_id AS threadId,
-  archived_at IS NOT NULL AS archived, summary, summary_updated_at AS summaryUpdatedAt`;
+  group_name AS "group", archived_at IS NOT NULL AS archived, summary, summary_updated_at AS summaryUpdatedAt`;
 
 type Row = Omit<Channel, "archived"> & { archived: number };
 const toChannel = (row: Row): Channel => ({ ...row, archived: row.archived === 1 });
@@ -123,6 +126,26 @@ export function openStore(storage: BbPluginApi["storage"]) {
          bb_project_id = @projectId, machine_id = @machineId WHERE id = @id`,
       )
       .run({ ...s, id });
+
+  const channelsOnly = () => list().filter((c) => c.kind === "channel");
+  /** Group names in the order they are listed, which is that of their first channel. */
+  const groupsOf = (channels: Channel[]) => [...new Set(channels.flatMap((c) => c.group ?? []))];
+  /** Keeps each group's channels together, so losing its first one does not move the group. */
+  function arrange(groups: string[]) {
+    const channels = channelsOnly();
+    const set = db.prepare("UPDATE channels SET sort_order = ? WHERE id = ?");
+    [null, ...groups].flatMap((group) => channels.filter((c) => c.group === group)).forEach((c, index) => set.run(index + 1, c.id));
+  }
+  /** Puts a channel last in a group, or last of those without one. */
+  function setGroup(id: string, group: string | null) {
+    const groups = groupsOf(channelsOnly());
+    // "travel" joins "Travel" instead of making a second one.
+    const name = group && (groups.find((g) => g.toLowerCase() === group.toLowerCase()) ?? group);
+    db.prepare(
+      "UPDATE channels SET group_name = ?, sort_order = (SELECT max(sort_order) + 1 FROM channels) WHERE id = ? AND kind = 'channel'",
+    ).run(name, id);
+    arrange(name && !groups.includes(name) ? [...groups, name] : groups);
+  }
 
   const linksWhere = (rest: string, ...values: (string | null)[]) =>
     db
@@ -175,13 +198,14 @@ export function openStore(storage: BbPluginApi["storage"]) {
     get,
     list,
     update,
-    create: db.transaction((s: Settings) => {
+    create: db.transaction((s: Settings, group: string | null) => {
       const id = randomUUID();
       db.prepare(
         `INSERT INTO channels (id, kind, name, purpose, color, sort_order, bb_project_id)
          SELECT ?, 'channel', ?, '', ?, max(sort_order) + 1, ? FROM channels`,
       ).run(id, s.name, s.color, s.projectId);
       update(id, s);
+      if (group) setGroup(id, group);
       return id;
     }),
     /** Makes a thread the channel's current chat, with the settings it was started with. */
@@ -217,13 +241,33 @@ export function openStore(storage: BbPluginApi["storage"]) {
         )
         .all(id),
     move: db.transaction((id: string, by: -1 | 1) => {
-      const ids = list().filter((c) => c.kind === "channel" && !c.archived).map((c) => c.id);
-      const from = ids.indexOf(id);
-      const to = from + by;
-      if (from < 0 || to < 0 || to >= ids.length) return;
-      [ids[from], ids[to]] = [ids[to]!, ids[from]!];
+      arrange(groupsOf(channelsOnly()));
+      const live = channelsOnly().filter((c) => !c.archived);
+      const channel = live.find((c) => c.id === id);
+      const siblings = live.filter((c) => c.group === channel?.group).map((c) => c.id);
+      const other = siblings[siblings.indexOf(id) + by];
+      if (!channel || !other) return;
+      const order = db.prepare<[string], number>("SELECT sort_order FROM channels WHERE id = ?").pluck();
       const set = db.prepare("UPDATE channels SET sort_order = ? WHERE id = ?");
-      ids.forEach((each, index) => set.run(index + 1, each));
+      const [mine, theirs] = [order.get(id)!, order.get(other)!];
+      set.run(theirs, id);
+      set.run(mine, other);
+    }),
+    setGroup: db.transaction(setGroup),
+    renameGroup: db.transaction((group: string, name: string | null) => {
+      const members = channelsOnly().filter((c) => c.group === group);
+      const groups = groupsOf(channelsOnly());
+      const other = name && groups.find((g) => g !== group && g.toLowerCase() === name.toLowerCase());
+      if (!name || other) return members.forEach((c) => setGroup(c.id, other || null));
+      db.prepare("UPDATE channels SET group_name = ? WHERE group_name = ?").run(name, group);
+    }),
+    moveGroup: db.transaction((group: string, by: -1 | 1) => {
+      const all = groupsOf(channelsOnly());
+      // Groups with only archived channels are not listed, so step over them.
+      const shown = groupsOf(channelsOnly().filter((c) => !c.archived));
+      const other = shown[shown.indexOf(group) + by];
+      if (!shown.includes(group) || !other) return;
+      arrange(all.map((g) => (g === group ? other : g === other ? group : g)));
     }),
     archive: (id: string, archived: boolean) =>
       db
