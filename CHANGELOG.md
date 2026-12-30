@@ -4,6 +4,8 @@ What changed for people who use Hearth. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-30
+
 ### Added
 
 - Hearth is now under the MIT license.
