@@ -79,3 +79,16 @@ Choices and findings that differ from PLAN.md.
 - The light at the top of the page is the channel's own color. It breathes and its dust falls while an agent works, and stays still under reduced motion. Its brightness is capped, so text over it stays readable even for a white channel.
 - The see-through chat and the glowing message box style bb's `data-page-scroll-viewport`, `data-scroll-footer` and `data-promptbox`. If a bb update renames them, the chat gets its plain background back.
 - Blue means new, amber means waiting for the user. Red is only for errors.
+
+## Phase 7
+
+- bb Automations keeps the time. Each schedule is a small script automation that tells Channels which run is due, so schedules also show on bb's own Automations page. Deleting one there removes it here.
+- Channels writes down bb's run id before it starts anything, so a run can never start twice. The price: a run that falls in the middle of a crash is lost, not repeated.
+- A schedule starts nothing while its last task is still open.
+- Schedules that agents make are off until Tim switches them on. The ones made in the form are on when saved, and the button says so. Pi has no approval mode, so on Pi (and on any channel with full access) a scheduled task runs without asking.
+- Quiet hours: a task or brief that falls due waits until they end, then only the latest of each runs. Check-ins are skipped. bb's Push Notifications plugin has no quiet hours, so Channels mutes its own chats at the start and puts their levels back at the end. If Channels is switched off during quiet hours, they stay muted until it is on again. Without that plugin alerts are not muted, but nothing starts.
+- The plan was a model choice for briefs and check-ins. They are now one short turn in Everything's own chat, on Everything's model, because a second chat would split the conversation. Channels gathers the facts in code. When there is nothing to say, no model is called.
+- At most 10 automatic starts a day across all channels, changeable in Everything's settings. "Run now" does not count against quiet hours or the limit.
+- Check-ins run hourly and mention a task once it has waited 4 hours, once per change.
+- No one-off schedules ("tomorrow at 9"): bb's cron repeats, so agents say it is not possible.
+- Agents need to know about the new tools, so `BRIEFING` is 4 and each chat offers "Start new chat".
