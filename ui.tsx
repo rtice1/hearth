@@ -250,3 +250,23 @@ export function PickerRow({ description, ...picker }: Parameters<typeof Picker>[
     </SettingsWithControl>
   );
 }
+
+/** A few choices in one piece of glass. */
+export function Tabs<T extends string>({ label, tabs, value, onChange }: { label: string; tabs: readonly T[]; value: T; onChange: (tab: T) => void }) {
+  return (
+    <div role="group" aria-label={label} className={cn("flex w-full max-w-96 p-0.5", GLASS)}>
+      {tabs.map((each) => (
+        <Button
+          key={each}
+          size="sm"
+          variant="ghost"
+          className={cn("h-7 min-w-0 flex-1 rounded-full px-1 text-muted-foreground dark:text-foreground/85 aria-pressed:bg-card aria-pressed:shadow-sm aria-pressed:hover:bg-card dark:aria-pressed:bg-foreground/14 dark:aria-pressed:hover:bg-foreground/14", TOUCH)}
+          aria-pressed={value === each}
+          onClick={() => onChange(each)}
+        >
+          {each}
+        </Button>
+      ))}
+    </div>
+  );
+}

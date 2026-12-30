@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
+import { useBbNavigate, useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
+import { Changes } from "./app-code";
 import { ScheduleList, timeOf, useSchedules } from "./app-schedules";
 import type { ChannelView, rpcContract, TaskDetails, TaskView } from "./contract";
 import { Button } from "@/components/ui/button";
@@ -14,7 +15,7 @@ import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { ChatView } from "./chat-view";
-import { APPEAR, Bar, ChannelIcon, GLASS, IconButton, messageOf, Problem, Row, SectionLabel, Spinner, TOUCH } from "./ui";
+import { APPEAR, Bar, ChannelIcon, IconButton, messageOf, Problem, Row, SectionLabel, Spinner, Tabs, TOUCH } from "./ui";
 
 // In the order they are listed: what needs the user comes first.
 const STATES: Record<TaskView["state"], string> = {
@@ -117,20 +118,7 @@ export function TaskList({ tasks, error, channels, channel, selectedId, adding, 
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
       <div className={cn("flex shrink-0 items-center gap-1 px-3", header ?? "pt-3")}>
-        <div className={cn("flex w-full max-w-96 p-0.5", GLASS)}>
-          {TABS.map((each) => (
-            <Button
-              key={each}
-              size="sm"
-              variant="ghost"
-              className={cn("h-7 min-w-0 flex-1 rounded-full px-1 text-muted-foreground dark:text-foreground/85 aria-pressed:bg-card aria-pressed:shadow-sm aria-pressed:hover:bg-card dark:aria-pressed:bg-foreground/14 dark:aria-pressed:hover:bg-foreground/14", TOUCH)}
-              aria-pressed={tab === each}
-              onClick={() => setTab(each)}
-            >
-              {each}
-            </Button>
-          ))}
-        </div>
+        <Tabs label="Tasks" tabs={TABS} value={tab} onChange={setTab} />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
         {tab === "Scheduled" ? (
@@ -295,8 +283,11 @@ function Details({ task }: { task: TaskView }) {
   );
 }
 
-export function TaskPage({ task, onBack, extra, refetch }: { task: TaskView; onBack: () => void; extra: ReactNode; refetch: () => void }) {
+/** `beside` means its changes are already shown next to the chat on a wide screen. */
+export function TaskPage({ task, onBack, extra, beside, refetch }: { task: TaskView; onBack: () => void; extra: ReactNode; beside: boolean; refetch: () => void }) {
   const rpc = useRpc<typeof rpcContract>();
+  const navigate = useBbNavigate();
+  const [part, setPart] = useState<"Chat" | "Changes">("Chat");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const act = async (action: "done" | "cancel" | "retry") => {
@@ -336,7 +327,7 @@ export function TaskPage({ task, onBack, extra, refetch }: { task: TaskView; onB
             <span className="max-md:pointer-coarse:hidden">Mark done</span>
           </Button>
         )}
-        {!isClosed(task) && (
+        {(!isClosed(task) || task.threadId) && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon" aria-label="Task actions" disabled={pending} className="size-7 shrink-0 text-muted-foreground max-md:pointer-coarse:size-11">
@@ -344,7 +335,8 @@ export function TaskPage({ task, onBack, extra, refetch }: { task: TaskView; onB
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => void act("cancel")}>Cancel task</DropdownMenuItem>
+              {task.threadId && <DropdownMenuItem onSelect={() => navigate.toThread(task.threadId!)}>{task.code ? "Open in bb, with a terminal" : "Open in bb"}</DropdownMenuItem>}
+              {!isClosed(task) && <DropdownMenuItem onSelect={() => void act("cancel")}>Cancel task</DropdownMenuItem>}
             </DropdownMenuContent>
           </DropdownMenu>
         )}
@@ -360,9 +352,20 @@ export function TaskPage({ task, onBack, extra, refetch }: { task: TaskView; onB
           )}
         </Bar>
       )}
-      <Details task={task} />
+      {task.code && (
+        <div className={cn("shrink-0 px-3 pb-2", beside && "@4xl:hidden")}>
+          <Tabs label="Chat and changes" tabs={["Chat", "Changes"]} value={part} onChange={setPart} />
+        </div>
+      )}
+      {part === "Chat" && <Details task={task} />}
+      {part === "Changes" && task.code ? (
+        <div className={cn("flex min-h-0 flex-1 flex-col", beside && "@4xl:hidden")}><Changes task={task} /></div>
+      ) : null}
       {task.threadId ? (
-        <ChatView threadId={task.threadId} />
+        // Kept while the changes show, so the chat does not lose its place.
+        <div className={cn("flex min-h-0 flex-1 flex-col", part === "Changes" && task.code && (beside ? "hidden @4xl:flex" : "hidden"))}>
+          <ChatView threadId={task.threadId} />
+        </div>
       ) : (
         <p className="m-auto max-w-sm p-4 text-center text-sm text-muted-foreground">
           {task.summary ?? "This task has no chat."}

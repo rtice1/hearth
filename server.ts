@@ -2,10 +2,11 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { listAgents } from "./agents";
 import { PERSONAL_PROJECT, rpcContract, type Channel, type ChannelView, type Settings } from "./contract";
 import { createLibrary } from "./library";
+import { createCode } from "./code";
 import { openStore } from "./store";
 import { createSchedules } from "./schedules";
 import { createSummaries } from "./summaries";
-import { createTasks, environmentFor, TASK_INSTRUCTIONS } from "./tasks";
+import { createTasks, CODE_INSTRUCTIONS, environmentFor, TASK_INSTRUCTIONS } from "./tasks";
 import { registerChannelTools } from "./tools";
 
 const SUMMARY_TIMEOUT_MS = 3 * 60_000;
@@ -80,7 +81,9 @@ export default function plugin(bb: BbPluginApi) {
     const link = store.links.get(String(pluginMetadata.taskLinkId));
     // Task chats get no create_task, so tasks cannot start more tasks.
     if (link && (link.threadId === null || link.threadId === thread.id))
-      return { tools: ["finish_task"], skills: [], instructions: TASK_INSTRUCTIONS };
+      return { tools: ["finish_task"], skills: [], instructions: link.worktree ? `${TASK_INSTRUCTIONS}\n${CODE_INSTRUCTIONS}` : TASK_INSTRUCTIONS };
+    const review = store.reviews.get(String(pluginMetadata.reviewId));
+    if (review && (review.threadId === null || review.threadId === thread.id)) return { tools: ["report_findings"], skills: [] };
     const channel = store.get(String(pluginMetadata.channelId));
     if (!channel) return { tools: [], skills: [] };
     const tools = channel.kind === "everything" ? ["list_channels", "channel_status", "search_workspace", "create_task", "create_schedule", "stop_schedule", "create_channel", "update_channel"] : ["list_channels", "search_workspace", "create_task", "create_schedule", "stop_schedule"];
@@ -216,8 +219,9 @@ export default function plugin(bb: BbPluginApi) {
   const tasks = createTasks(bb, store, liveThreads);
   const schedules = createSchedules(bb, store, tasks);
   const library = createLibrary(bb, store);
+  const code = createCode(bb, store, tasks, liveThreads, schedules.settings);
   const summaries = createSummaries(bb, store, nextReply);
-  registerChannelTools(bb, { store, save, tasks, schedules, library, status: async (channels) => {
+  registerChannelTools(bb, { store, save, tasks, schedules, library, code, status: async (channels) => {
     const live = await liveChats(channels);
     return channels.map((channel) => statusOf(channel, live.get(channel.threadId ?? "")));
   } });
@@ -301,6 +305,30 @@ export default function plugin(bb: BbPluginApi) {
 
     async task_action({ id, action }) {
       await tasks.act(id, action);
+      return null;
+    },
+
+    code: ({ id }) => code.view(id),
+
+    async open_pull({ id }) {
+      await code.openPull(id);
+      return null;
+    },
+
+    merge_pull: ({ id, method }) => code.merge(id, method),
+
+    async start_review({ id }) {
+      await code.review(id);
+      return null;
+    },
+
+    async fix_findings({ id, findings }) {
+      await code.fix(id, findings);
+      return null;
+    },
+
+    set_autofix({ id, on }) {
+      code.setAutofix(id, on);
       return null;
     },
 

@@ -4,6 +4,7 @@ import { listAgents } from "./agents";
 import { groupName, settingsSchema, type Channel, type ChannelView, type Settings } from "./contract";
 import type { Store } from "./store";
 import type { createSchedules } from "./schedules";
+import type { createCode } from "./code";
 import type { createLibrary } from "./library";
 import type { createTasks } from "./tasks";
 
@@ -15,6 +16,7 @@ type Deps = {
   tasks: ReturnType<typeof createTasks>;
   schedules: ReturnType<typeof createSchedules>;
   library: ReturnType<typeof createLibrary>;
+  code: ReturnType<typeof createCode>;
   save(input: { id: string | null; settings: Settings; newChat: boolean; group?: string | null }): Promise<{ result: string; id: string | null }>;
   status(channels: Channel[]): Promise<ChannelView["status"][]>;
 };
@@ -22,7 +24,7 @@ type Deps = {
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const names = (items: { name: string }[]) => items.map((item) => item.name).join(", ") || "none";
 
-export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, schedules, library, status }: Deps) {
+export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, schedules, library, code, status }: Deps) {
   /** The caller is found by its thread, because thread metadata can be forged. */
   function callerOf(threadId: string): Channel {
     const caller = store.list().find((channel) => channel.threadId === threadId);
@@ -254,6 +256,29 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
     }),
     async execute({ summary, decisions, files }, { threadId }) {
       return `${await tasks.finish(threadId, summary, decisions ?? [], files ?? [])} is ready for the user to review. Repeat the summary as your final message.`;
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "report_findings",
+    description: "Hand in the review. Call it once, with an empty list if nothing was found.",
+    presentation: { label: { pending: "Handing in review", completed: "Handed in review" } },
+    parameters: z.object({
+      findings: z
+        .array(
+          z.object({
+            priority: z.enum(["high", "medium", "low"]).describe("high: breaks or endangers something. medium: a real problem in some cases. low: worth fixing"),
+            title: z.string().trim().min(1).max(200),
+            detail: z.string().trim().min(1).max(2000).describe("What goes wrong, when, and how to fix it"),
+            file: z.string().trim().min(1).max(500),
+            line: z.number().int().positive().nullish(),
+          }),
+        )
+        .max(50),
+    }),
+    async execute({ findings }, { threadId }) {
+      code.report(threadId, findings.map((f) => ({ ...f, line: f.line ?? null })));
+      return "Handed in. The user picks what to fix. Reply with one short line.";
     },
   });
 
