@@ -2,12 +2,14 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { settingsSchema, type Channel, type ChannelView, type Settings } from "./contract";
 import type { Store } from "./store";
+import type { createTasks } from "./tasks";
 
 const COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899"];
 const MODES = settingsSchema.shape.permissionMode.options;
 
 type Deps = {
   store: Store;
+  tasks: ReturnType<typeof createTasks>;
   save(input: { id: string | null; settings: Settings; newChat: boolean }): Promise<{ result: string; id: string | null }>;
   status(channels: Channel[]): Promise<ChannelView["status"][]>;
 };
@@ -15,7 +17,7 @@ type Deps = {
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const names = (items: { name: string }[]) => items.map((item) => item.name).join(", ") || "none";
 
-export function registerChannelTools(bb: BbPluginApi, { store, save, status }: Deps) {
+export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, status }: Deps) {
   /** The caller is found by its thread, because thread metadata can be forged. */
   function callerOf(threadId: string): Channel {
     const caller = store.list().find((channel) => channel.threadId === threadId);
@@ -67,13 +69,14 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, status }: D
   bb.agents.registerTool({
     name: "list_channels",
     description:
-      "Describe this Channels workspace: which chat this is, every channel with its purpose, agent and status, and the agents available for new channels.",
+      "Describe this Channels workspace: which chat this is, every channel with its purpose, agent, status and open tasks, and the agents available for new channels.",
     presentation: { label: { pending: "Checking channels", completed: "Checked channels" } },
     parameters: z.object({}),
     async execute(_input, { threadId }) {
       const caller = callerOf(threadId);
       const channels = store.list();
-      const statuses = await status(channels);
+      // Without the Tasks plugin the rest is still worth knowing.
+      const [statuses, open] = await Promise.all([status(channels), tasks.view(null).catch(() => [])]);
       return JSON.stringify({
         this_chat: caller.name,
         channels: channels.map((c, i) => ({
@@ -84,9 +87,57 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, status }: D
           permissions: c.permissionMode,
           status: c.id === caller.id ? "this chat" : statuses[i],
           archived: c.archived,
+          tasks: open
+            .filter((t) => t.channelId === c.id && t.state !== "done" && t.state !== "canceled")
+            .slice(0, 20)
+            .map(({ key, title, state }) => ({ key, title, state })),
         })),
         agents: await agents(),
       });
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "create_task",
+    description: "Start a piece of real work in its own chat. It reports back here when it finishes.",
+    // Antigravity hides unmarked tools behind a search, and starting tasks must not depend on finding this one.
+    experimental_alwaysListed: true,
+    presentation: { label: { pending: "Starting task", completed: "Started task" } },
+    parameters: z.object({
+      title: z.string().trim().min(1).max(120),
+      instructions: z.string().trim().min(1).max(20000).describe("Everything the task needs. It cannot see this chat."),
+      done_when: z.string().trim().min(1).max(2000),
+      channel: z.string().optional().describe("Channel name. Required in Everything."),
+    }),
+    async execute({ title, instructions, done_when, channel }, { threadId }) {
+      const caller = callerOf(threadId);
+      const choices = store.list().filter((c) => c.kind === "channel" && !c.archived);
+      const target =
+        caller.kind === "channel" && (!channel || same(channel, caller.name))
+          ? caller
+          : caller.kind === "everything" && channel
+            ? choices.find((c) => same(c.name, channel))
+            : undefined;
+      if (!target)
+        throw new Error(
+          caller.kind === "channel"
+            ? `This chat can only start tasks for ${caller.name}. Tell the user which channel fits.`
+            : `Choose one of these channels, or ask the user if none fits: ${choices.map((c) => `${c.name} (${c.purpose.slice(0, 150)})`).join("; ") || "there are none yet"}.`,
+        );
+      const { link, created } = await tasks.create(target, threadId, { title, instructions, doneWhen: done_when });
+      return created
+        ? `Started ${link.taskKey} in ${target.name}: ${link.title}. The result will arrive here.`
+        : `${link.taskKey} already exists for this exact request, so nothing new was started.`;
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "finish_task",
+    description: "Hand in this task's result for the user to review. Call it once the work meets Done when.",
+    presentation: { label: { pending: "Handing in result", completed: "Handed in result" } },
+    parameters: z.object({ summary: z.string().trim().min(1).max(4000).describe("What was done, with links or file paths") }),
+    async execute({ summary }, { threadId }) {
+      return `${await tasks.finish(threadId, summary)} is ready for the user to review. Repeat the summary as your final message.`;
     },
   });
 

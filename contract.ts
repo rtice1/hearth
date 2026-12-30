@@ -32,9 +32,24 @@ export type Channel = z.infer<typeof channelSchema>;
 const channelViewSchema = channelSchema.extend({
   status: z.enum(["none", "idle", "working", "needs-input", "failed", "unread", "switching"]),
   error: z.string().nullable(),
+  // The chat started before Channels last changed what it tells agents.
+  outdated: z.boolean(),
   pastChats: z.array(z.object({ threadId: z.string(), endedAt: z.number() })),
 });
 export type ChannelView = z.infer<typeof channelViewSchema>;
+
+export const taskViewSchema = z.object({
+  id: z.string(),
+  key: z.string().nullable(),
+  title: z.string(),
+  channelId: z.string(),
+  state: z.enum(["needs-input", "review", "working", "stopped", "failed", "done", "canceled"]),
+  summary: z.string().nullable(),
+  error: z.string().nullable(),
+  threadId: z.string().nullable(),
+  createdAt: z.number(),
+});
+export type TaskView = z.infer<typeof taskViewSchema>;
 
 const option = z.object({ id: z.string(), name: z.string() });
 const idInput = z.object({ id: z.string() });
@@ -62,6 +77,9 @@ export const rpcContract = defineRpcContract({
     output: z.object({ result: z.enum(["saved", "switching", "needs-new-chat"]), id: z.string().nullable() }),
   },
   start_chat: { input: idInput, output: z.null() },
+  refresh_chat: { input: idInput, output: z.null() },
+  tasks: { input: z.null(), output: z.object({ tasks: z.array(taskViewSchema) }) },
+  task_action: { input: idInput.extend({ action: z.enum(["done", "cancel", "retry"]) }), output: z.null() },
   move: { input: idInput.extend({ by: z.union([z.literal(-1), z.literal(1)]) }), output: z.null() },
   archive: { input: idInput.extend({ archived: z.boolean() }), output: z.null() },
 });

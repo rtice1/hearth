@@ -30,7 +30,61 @@ const MIGRATIONS = [
   )`,
   `INSERT INTO channels (id, kind, name, purpose, color, sort_order, bb_project_id)
    VALUES ('everything', 'everything', 'Everything', '', '#6b7280', 0, '${PERSONAL_PROJECT}')`,
+  `ALTER TABLE channels ADD COLUMN tasks_project_id TEXT`,
+  `ALTER TABLE channels ADD COLUMN briefing INTEGER NOT NULL DEFAULT 0`,
+  `CREATE TABLE task_links (
+    id TEXT PRIMARY KEY,
+    request_key TEXT NOT NULL UNIQUE,
+    channel_id TEXT NOT NULL REFERENCES channels (id),
+    origin_thread_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    instructions TEXT NOT NULL,
+    done_when TEXT NOT NULL,
+    task_id TEXT UNIQUE,
+    task_key TEXT,
+    thread_id TEXT UNIQUE,
+    ready INTEGER NOT NULL DEFAULT 0,
+    summary TEXT,
+    last_error TEXT,
+    created_at INTEGER NOT NULL,
+    closed_at INTEGER
+  )`,
 ];
+
+/** Raise this when instructions or tools change, so older chats offer a fresh start. */
+export const BRIEFING = 1;
+
+const LINK_COLUMNS = `id, request_key AS requestKey, channel_id AS channelId, origin_thread_id AS originThreadId,
+  title, instructions, done_when AS doneWhen, task_id AS taskId, task_key AS taskKey, thread_id AS threadId,
+  ready, summary, last_error AS lastError, created_at AS createdAt, closed_at IS NOT NULL AS closed`;
+const LINK_FIELDS = {
+  requestKey: "request_key",
+  originThreadId: "origin_thread_id",
+  taskId: "task_id",
+  taskKey: "task_key",
+  threadId: "thread_id",
+  ready: "ready",
+  summary: "summary",
+  lastError: "last_error",
+} as const;
+
+export type TaskLink = {
+  id: string;
+  requestKey: string;
+  channelId: string;
+  originThreadId: string;
+  title: string;
+  instructions: string;
+  doneWhen: string;
+  taskId: string | null;
+  taskKey: string | null;
+  threadId: string | null;
+  ready: number;
+  summary: string | null;
+  lastError: string | null;
+  createdAt: number;
+  closed: boolean;
+};
 
 const COLUMNS = `id, kind, name, purpose, color, provider_id AS providerId, model,
   reasoning_level AS reasoningLevel, permission_mode AS permissionMode,
@@ -64,7 +118,54 @@ export function openStore(storage: BbPluginApi["storage"]) {
       )
       .run({ ...s, id });
 
+  const linksWhere = (rest: string, ...values: (string | null)[]) =>
+    db
+      .prepare<(string | null)[], Omit<TaskLink, "closed"> & { closed: number }>(`SELECT ${LINK_COLUMNS} FROM task_links ${rest}`)
+      .all(...values)
+      .map((row): TaskLink => ({ ...row, closed: row.closed === 1 }));
+
+  const links = {
+    get: (id: string) => linksWhere("WHERE id = ?", id)[0],
+    byKey: (key: string) => linksWhere("WHERE request_key = ?", key)[0],
+    byTask: (taskId: string) => linksWhere("WHERE task_id = ?", taskId)[0],
+    byThread: (threadId: string) => linksWhere("WHERE thread_id = ?", threadId)[0],
+    unready: () => linksWhere("WHERE ready = 0"),
+    openFrom: (threadId: string) => linksWhere("WHERE origin_thread_id = ? AND closed_at IS NULL", threadId),
+    /** Every open task, and the 20 closed most recently. */
+    list: (channelId: string | null) =>
+      linksWhere(
+        `WHERE coalesce(channel_id = ?, 1) AND (closed_at IS NULL OR id IN
+         (SELECT id FROM task_links WHERE closed_at IS NOT NULL ORDER BY closed_at DESC LIMIT 20))
+         ORDER BY created_at DESC`,
+        channelId,
+      ),
+    create: (link: Pick<TaskLink, "id" | "requestKey" | "channelId" | "originThreadId" | "title" | "instructions" | "doneWhen">) =>
+      db
+        .prepare(
+          `INSERT INTO task_links (id, request_key, channel_id, origin_thread_id, title, instructions, done_when, created_at)
+           VALUES (@id, @requestKey, @channelId, @originThreadId, @title, @instructions, @doneWhen, @createdAt)`,
+        )
+        .run({ ...link, createdAt: Date.now() }),
+    set(id: string, patch: Partial<Pick<TaskLink, keyof typeof LINK_FIELDS>>) {
+      const keys = Object.keys(patch) as (keyof typeof LINK_FIELDS)[];
+      db.prepare(`UPDATE task_links SET ${keys.map((key) => `${LINK_FIELDS[key]} = @${key}`).join(", ")} WHERE id = @id`).run({
+        ...patch,
+        id,
+      });
+    },
+    close: (id: string, closed: boolean) =>
+      db.prepare("UPDATE task_links SET closed_at = ? WHERE id = ?").run(closed ? Date.now() : null, id),
+    remove: (id: string) => db.prepare("DELETE FROM task_links WHERE id = ?").run(id),
+  };
+
   return {
+    links,
+    tasksProject: (id: string) =>
+      db.prepare<[string], string | null>("SELECT tasks_project_id FROM channels WHERE id = ?").pluck().get(id) ?? null,
+    setTasksProject: (id: string, projectId: string) =>
+      db.prepare("UPDATE channels SET tasks_project_id = ? WHERE id = ?").run(projectId, id),
+    outdated: (id: string) =>
+      db.prepare("SELECT 1 FROM channels WHERE id = ? AND thread_id IS NOT NULL AND briefing < ?").get(id, BRIEFING) !== undefined,
     get,
     list,
     update,
@@ -85,7 +186,7 @@ export function openStore(storage: BbPluginApi["storage"]) {
       ).run(now, summary, id);
       db.prepare("INSERT INTO channel_threads (thread_id, channel_id, started_at) VALUES (?, ?, ?)").run(threadId, id, now);
       update(id, s);
-      db.prepare("UPDATE channels SET thread_id = ? WHERE id = ?").run(threadId, id);
+      db.prepare("UPDATE channels SET thread_id = ?, briefing = ? WHERE id = ?").run(threadId, BRIEFING, id);
     }),
     pastChats: (id: string) =>
       db
