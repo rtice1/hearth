@@ -127,10 +127,12 @@ const MIGRATIONS = [
     is_on INTEGER NOT NULL,
     PRIMARY KEY (channel_id, connection_id)
   )`,
+  // A fingerprint of what the current chat was told. It replaces the briefing number.
+  `ALTER TABLE channels ADD COLUMN brief TEXT`,
 ];
 
-/** Raise this when instructions or tools change, so older chats offer a fresh start. */
-export const BRIEFING = 7;
+/** Raise this when a tool's own description or inputs change. Other changes to what a chat is told are noticed by themselves. */
+export const BRIEFING = 8;
 
 const LINK_COLUMNS = `id, request_key AS requestKey, channel_id AS channelId, origin_thread_id AS originThreadId,
   parent_id AS parentId, title, instructions, done_when AS doneWhen, task_id AS taskId, task_key AS taskKey, thread_id AS threadId,
@@ -457,8 +459,9 @@ export function openStore(storage: BbPluginApi["storage"]) {
       db.prepare<[string], string | null>("SELECT tasks_project_id FROM channels WHERE id = ?").pluck().get(id) ?? null,
     setTasksProject: (id: string, projectId: string) =>
       db.prepare("UPDATE channels SET tasks_project_id = ? WHERE id = ?").run(projectId, id),
-    outdated: (id: string) =>
-      db.prepare("SELECT 1 FROM channels WHERE id = ? AND thread_id IS NOT NULL AND briefing < ?").get(id, BRIEFING) !== undefined,
+    outdated: (id: string, brief: string) =>
+      db.prepare("SELECT 1 FROM channels WHERE id = ? AND thread_id IS NOT NULL AND brief IS NOT ?").get(id, brief) !== undefined,
+    briefed: (id: string, brief: string) => db.prepare("UPDATE channels SET brief = ? WHERE id = ?").run(brief, id),
     get,
     list,
     update,
@@ -480,7 +483,13 @@ export function openStore(storage: BbPluginApi["storage"]) {
       ).run(now, summary, id);
       db.prepare("INSERT INTO channel_threads (thread_id, channel_id, started_at) VALUES (?, ?, ?)").run(threadId, id, now);
       update(id, s);
-      db.prepare("UPDATE channels SET thread_id = ?, briefing = ? WHERE id = ?").run(threadId, BRIEFING, id);
+      db.prepare("UPDATE channels SET thread_id = ? WHERE id = ?").run(threadId, id);
+    }),
+    /** The chat goes on in a full copy, so the copy takes its place and it does not become a past chat. */
+    replaceChat: db.transaction((from: string, to: string) => {
+      db.prepare("UPDATE channel_threads SET thread_id = ? WHERE thread_id = ?").run(to, from);
+      db.prepare("UPDATE channels SET thread_id = ? WHERE thread_id = ?").run(to, from);
+      db.prepare("UPDATE task_links SET origin_thread_id = ? WHERE origin_thread_id = ?").run(to, from);
     }),
     /** Notes that a channel's current chat finished a turn. */
     touch: (threadId: string) =>

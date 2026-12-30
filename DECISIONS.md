@@ -36,7 +36,7 @@ Choices and findings that differ from PLAN.md.
 - Task state is worked out from bb's Tasks status plus the live thread. `task_links` has no `state` column.
 - A bb restart interrupts running threads and waits for a retry, so such a task shows as Failed with Try again. Repair adopts a thread that had already started, but never starts new work by itself.
 - When a channel gets a new chat, its open tasks report to the new one.
-- Chats that started before a change to instructions or tools show a banner offering a new chat. Raise `BRIEFING` in `store.ts` when either changes.
+- Chats that started before a change to instructions or tools update themselves, see "Chats update themselves".
 - agy asks for approval on every `create_task` in `accept-edits`.
 - Routing was right on Sonnet 5.6 and Muse Glimmer in a three-request check. Haiku 5.5 kept doing the work itself, so it is a poor choice for Everything.
 
@@ -138,3 +138,14 @@ Choices and findings that differ from PLAN.md.
 
 - Inside Hearth, a click on a link to a chat opens that channel or task here, not bb's thread view. This includes links in bb's own chat, such as the parent under the message box. A chat with no page of its own (a review, a past chat, any other bb thread) opens on a plain page in Hearth.
 - Only real links can be caught. Things in bb's chat that navigate in code, such as forking a message, still open in bb. So do "Open in bb" and Cmd+click, on purpose.
+
+## Chats update themselves
+
+- Opening a chat brings it up to date by itself, so nobody has to press "Start new chat". That button stays in settings, for a fresh start and for changes to the agent, purpose, permissions, project or machine.
+- Hearth keeps a fingerprint of what each chat was told: its instructions, tools and notes. Only a chat whose fingerprint changed is updated. This also brings new notes to chats that already run. Raise `BRIEFING` only when a tool's own description or inputs change.
+- A chat's own note does not count as a change, because the chat wrote it.
+- Pi reads its instructions again when its session restarts, so Hearth stops the idle session. Claude keeps its first instructions for as long as a chat lives, so Hearth forks the chat with the new ones as hidden context. The copy has every message and Claude remembers them. Clearing the chat was tried first, and lost both.
+- The old copy is hidden, not archived: archiving in bb takes the chat's tasks along. Old copies stay in bb and are not listed as past chats.
+- A chat waits while it or one of its tasks works, while it has a question open, and while there is unsent text on this device. It tries again after the next turn or the next time it is opened.
+- A finished task from before an update joins the new copy only when it works again. bb then tells the chat about it, which costs one short reply. bb has no quiet way to do this.
+- If an update fails, the chat stays as it was and a banner offers "Try again".

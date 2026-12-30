@@ -18,6 +18,7 @@ type Deps = {
   library: ReturnType<typeof createLibrary>;
   code: ReturnType<typeof createCode>;
   remember(channelId: string, text: string): void;
+  noting(threadId: string, change: () => void): void;
   save(input: { id: string | null; settings: Settings; newChat: boolean; group?: string | null }): Promise<{ result: string; id: string | null }>;
   status(channels: Channel[]): Promise<ChannelView["status"][]>;
 };
@@ -25,7 +26,7 @@ type Deps = {
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const names = (items: { name: string }[]) => items.map((item) => item.name).join(", ") || "none";
 
-export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, schedules, library, code, remember, status }: Deps) {
+export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, schedules, library, code, remember, noting, status }: Deps) {
   /** The caller is found by its thread, because thread metadata can be forged. */
   function callerOf(threadId: string): Channel {
     const caller = store.list().find((channel) => channel.threadId === threadId);
@@ -284,7 +285,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
     presentation: { label: { pending: "Saving a note", completed: "Saved a note" } },
     parameters: z.object({ note: memoryText.describe("One fact, in one sentence") }),
     async execute({ note }, { threadId }) {
-      remember(notesOf(threadId), note);
+      noting(threadId, () => remember(notesOf(threadId), note));
       return "Saved.";
     },
   });
@@ -298,7 +299,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
       const channelId = notesOf(threadId);
       const found = store.memories.of(channelId).filter((m) => m.text.toLowerCase().includes(note.toLowerCase()));
       if (found.length !== 1) throw new Error(found.length ? `That fits ${found.length} notes. Give more of it.` : "There is no such note here.");
-      store.memories.remove(channelId, found[0]!.id);
+      noting(threadId, () => store.memories.remove(channelId, found[0]!.id));
       bb.realtime.publish("changed", null);
       return "Removed.";
     },

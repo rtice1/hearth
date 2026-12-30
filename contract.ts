@@ -206,7 +206,8 @@ export const rpcContract = defineRpcContract({
     output: z.object({ result: z.enum(["saved", "switching", "needs-new-chat"]), id: z.string().nullable() }),
   },
   start_chat: { input: idInput, output: z.null() },
-  refresh_chat: { input: idInput, output: z.null() },
+  /** Gives a chat its current instructions. `updated` is false while it or one of its tasks is busy. */
+  refresh_chat: { input: idInput, output: z.object({ updated: z.boolean() }) },
   /** `also` is a task to include however long ago it was closed. */
   tasks: { input: z.object({ also: z.string() }).nullable(), output: z.object({ tasks: z.array(taskViewSchema) }) },
   task_details: { input: idInput, output: taskDetailsSchema },
