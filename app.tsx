@@ -83,7 +83,7 @@ function ChannelList({ channels, selectedId, open }: {
           )}
         </span>
         <span className={`shrink-0 text-xs ${["needs-input", "failed"].includes(channel.status) ? "font-medium text-destructive" : "text-muted-foreground"}`}>
-          {STATUS[channel.status]}
+          {channel.status === "unread" && channel.id === selectedId ? "" : STATUS[channel.status]}
         </span>
       </button>
     </li>
