@@ -49,6 +49,7 @@ Choices and findings that differ from PLAN.md.
 - A failed summary keeps the old one and is not retried until there is new activity.
 - `channel_status` is only for Everything. Without summaries it still has the channel's last reply and its tasks.
 - We send no notifications of our own. bb already alerts for questions, approvals and errors in any chat, and a finished task makes its parent chat reply, which alerts too. Ours would be duplicates.
+- Weak models can finish work without calling `finish_task`. The task message now repeats the instruction, and a task that stops without handing in counts as waiting for the user.
 - A new chat's "ready" line is marked read, so creating a channel does not look like news.
 - A count on Channels in bb's navigation needs `experimental_useBadge`, so it waits for Tim's approval. Badges inside the page do not.
 - `test/routing.mjs` runs the requests in `test/routing.json` against a throwaway bb. The first draft of 20 got 20 right on Muse Glimmer (Pi). Tim has not reviewed the requests yet.

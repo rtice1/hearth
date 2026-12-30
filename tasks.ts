@@ -147,7 +147,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
               parentThreadId: link.originThreadId,
               title: `${link.taskKey}: ${link.title}`,
               pluginMetadata: { role: "task", channelId: channel.id, taskLinkId: id },
-              prompt: `${link.title}\n\n${link.instructions}\n\nDone when: ${link.doneWhen}`,
+              prompt: `${link.title}\n\n${link.instructions}\n\nDone when: ${link.doneWhen}\n\nWhen it is done, call finish_task with the result. Only that hands it in.`,
             })
           ).id;
         store.links.set(id, { threadId });

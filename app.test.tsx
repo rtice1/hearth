@@ -21,7 +21,7 @@ const render = (subPath: string, save?: (input: any) => unknown) =>
     rpc: {
       list: () => ({ channels: [everything, channel] }),
       summary_settings: () => ({ model: { providerId: "claude-code", model: "sonnet" }, error: "Out of credit" }),
-      tasks: () => ({ tasks: [task, { ...task, id: "k2", title: "Book hotel", state: "working" }] }),
+      tasks: () => ({ tasks: [task, { ...task, id: "k2", title: "Book hotel", state: "working" }, { ...task, id: "k3", title: "Quit early", state: "stopped" }] }),
       task_action: (input: unknown) => (actions.push(input), null),
       options: () => ({
         providers: [{ id: "claude-code", name: "Claude", permissionModes: ["accept-edits", "full"] }],
@@ -70,11 +70,11 @@ test("an unknown deep link falls back to the list", async () => {
 
 test("tasks are grouped by state, and a reviewed one can be marked done", async () => {
   const list = render("tasks");
-  await list.findByText("1 waiting for you");
+  await list.findByText("2 waiting for you");
   // The channel shows its own waiting task too.
-  await list.findByRole("button", { name: /Travel.*1 task.*Needs input/ });
+  await list.findByRole("button", { name: /Travel.*2 tasks.*Needs input/ });
   const headings = (await list.findAllByRole("heading", { level: 3 })).map((h) => h.textContent).filter((h) => h !== "Channels");
-  expect(headings).toEqual(["Ready for review (1)", "Working (1)"]);
+  expect(headings).toEqual(["Ready for review (1)", "Stopped, not handed in (1)", "Working (1)"]);
   list.lifecycle.unmount();
 
   const page = render("task/k1");

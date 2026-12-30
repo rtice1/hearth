@@ -11,13 +11,13 @@ const STATES: Record<TaskView["state"], string> = {
   "needs-input": "Needs input",
   review: "Ready for review",
   failed: "Failed",
+  stopped: "Stopped, not handed in",
   working: "Working",
-  stopped: "Stopped",
   done: "Done",
   canceled: "Canceled",
 };
 const ORDER = Object.keys(STATES) as TaskView["state"][];
-const WAITING: TaskView["state"][] = ["needs-input", "review", "failed"];
+const WAITING: TaskView["state"][] = ["needs-input", "review", "failed", "stopped"];
 const isClosed = (task: TaskView) => task.state === "done" || task.state === "canceled";
 
 export function useTasks(subPath: string) {
