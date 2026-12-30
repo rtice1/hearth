@@ -157,3 +157,10 @@ Choices and findings that differ from PLAN.md.
 - Everything still answers questions about progress. For changes to running work it points to the channel, and starts no second task.
 - If the channel has no chat, the result comes to Everything, so it is not lost. Tasks that already ran before this change also still report to Everything.
 - Links in old messages lead to the chat's current copy after an update.
+
+## Releases
+
+- A release is a version in `package.json` that has no tag yet. CI makes the tag and the GitHub release after the pull request is merged, so nobody tags by hand.
+- Users install the range `0.x`, not `main`, so unfinished work on `main` does not reach them.
+- bb installs from source and builds on the user's computer. CI therefore builds too, but does not publish the result.
+- Removing Hearth was said to delete its data. A test with bb 0.52.1 showed that the channels, notes, schedules' settings and chats stay, and come back after an install from another place.

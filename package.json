@@ -1,6 +1,7 @@
 {
   "name": "bb-plugin-channels",
   "version": "0.1.0",
+  "repository": "github:tim-mcdonald/hearth",
   "type": "module",
   "engines": {
     "bb": ">=0.52",

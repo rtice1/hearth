@@ -28,7 +28,7 @@ The way of working is inspired by Duet and Raycast Agents. No code was copied fr
 
 ```sh
 bb plugin install tasks
-bb plugin install git:https://github.com/tim-mcdonald/hearth@main
+bb plugin install 'git:https://github.com/tim-mcdonald/hearth@0.x'
 ```
 
 Then:
@@ -39,15 +39,17 @@ Then:
 
 The plugin's id is still `channels`, from when it had that name. bb keeps its data under that id, so commands use it.
 
+`0.x` follows the [releases](https://github.com/tim-mcdonald/hearth/releases). For the newest code before it is released, use `@main`.
+
 To update:
 
 ```sh
 bb plugin update channels
 ```
 
-Chats pick up new abilities by themselves the next time you open them, and keep their messages. A chat that is working is updated later.
+[CHANGELOG.md](CHANGELOG.md) says what is new. Chats pick up new abilities by themselves the next time you open them, and keep their messages. A chat that is working is updated later.
 
-To remove it, run `bb plugin remove channels`. This deletes your channels, schedules, notes and other Hearth settings.
+To remove it, run `bb plugin remove channels`. Your channels, schedules and notes stay in bb's data folder, so they are back if you install Hearth again. That is also how to switch between a release, `@main` and a local folder: remove Hearth, then install it from the other place.
 
 ## Optional features
 
@@ -103,27 +105,6 @@ All use Cmd+Option (Ctrl+Alt outside macOS). Change them in bb's Settings, under
 | L | Library |
 | F | Search |
 
-## Development
+## Contributing
 
-```sh
-git clone https://github.com/tim-mcdonald/hearth
-cd hearth
-npm install
-bb plugin install .
-```
-
-bb then runs Hearth from this folder. If you already installed it from GitHub, bb asks you to remove that first, which deletes your channels and settings. To keep them, develop against a separate bb with its own `--data-dir`.
-
-| Command | What it does |
-|---|---|
-| `bb plugin dev .` | Rebuilds and reloads on every change |
-| `npm test` | Runs the tests |
-| `npm run typecheck` | Checks the types |
-| `bb plugin doctor .` | Checks the packaging |
-
-After a bb upgrade, run `node scripts/bb-classes.mjs` and rebuild. It reads the `bb-app` npm package, so that must be installed globally at the same version. This keeps bb's own chat styles working inside Hearth.
-
-- `server.ts` is the backend and `app.tsx` the interface. `contract.ts` holds the types they share.
-- [DECISIONS.md](DECISIONS.md) records why things work the way they do.
-- [PLAN-SUITE.md](PLAN-SUITE.md) is the plan the features came from.
-- `test/routing.mjs` checks where Everything sends requests, with a real agent. It creates channels and tasks, so only run it against a throwaway bb.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains the setup, the checks and how releases work. [DECISIONS.md](DECISIONS.md) records why things work the way they do, and [PLAN.md](PLAN.md) lists what could come next under Future work.
