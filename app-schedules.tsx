@@ -28,9 +28,10 @@ export function parseCron(cron: string): { time: string; repeat: string } | null
   const [, minute, hour, repeat] = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|[0-6])$/.exec(cron) ?? [];
   return hour ? { time: `${hour.padStart(2, "0")}:${minute!.padStart(2, "0")}`, repeat: repeat! } : null;
 }
+export const timeOf = (time: number) => new Date(time).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const describe = (cron: string) => {
   const parts = parseCron(cron);
-  return parts ? `${REPEATS.find((r) => r.id === parts.repeat)!.name} at ${parts.time}` : cron;
+  return parts ? `${REPEATS.find((r) => r.id === parts.repeat)!.name} at ${timeOf(new Date(`2026-01-01T${parts.time}`).getTime())}` : cron;
 };
 
 export function useSchedules() {
@@ -68,8 +69,8 @@ export function useSchedules() {
 
 const clock = (time: number) => {
   const date = new Date(time);
-  const day = date.toDateString() === new Date().toDateString() ? "today" : date.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
-  return `${day} ${date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`;
+  const day = date.toDateString() === new Date().toDateString() ? "Today" : date.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  return `${day} at ${timeOf(time)}`;
 };
 
 /** Every schedule of a channel, or of all of them, with a switch each and one that pauses everything. */
@@ -119,7 +120,7 @@ export function ScheduleList({ channels, channel, state }: { channels: ChannelVi
           <p className="text-muted-foreground">Plan a task that starts by itself, or ask for one in the chat.</p>
         </div>
       )}
-      <ul className={cn("space-y-1", proactive.paused && "opacity-60")}>
+      <ul className="space-y-1">
         {shown.map((s) => (
           <li key={s.id} className={cn("flex items-center gap-1 rounded-lg pr-2 hover:bg-state-hover", APPEAR)}>
             <button
@@ -135,7 +136,7 @@ export function ScheduleList({ channels, channel, state }: { channels: ChannelVi
                 {s.last?.note && (s.last.state !== "started" || !s.nextRunAt)
                   ? `${clock(s.last.at)}: ${s.last.note}`
                   : s.nextRunAt
-                    ? `Next ${clock(s.nextRunAt)}`
+                    ? `Next: ${clock(s.nextRunAt)}`
                     : "Off"}
               </span>
             </button>

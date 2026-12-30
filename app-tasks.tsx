@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
-import { ScheduleList, useSchedules } from "./app-schedules";
+import { ScheduleList, timeOf, useSchedules } from "./app-schedules";
 import type { ChannelView, rpcContract, TaskDetails, TaskView } from "./contract";
 import { Button } from "@/components/ui/button";
 import {
@@ -122,7 +122,7 @@ export function TaskList({ tasks, error, channels, channel, selectedId, adding, 
               key={each}
               size="sm"
               variant="ghost"
-              className={cn("h-7 min-w-0 flex-1 rounded-full px-1 text-muted-foreground aria-pressed:bg-card aria-pressed:shadow-sm aria-pressed:hover:bg-card dark:aria-pressed:bg-foreground/14 dark:aria-pressed:hover:bg-foreground/14", TOUCH)}
+              className={cn("h-7 min-w-0 flex-1 rounded-full px-1 text-muted-foreground dark:text-foreground/85 aria-pressed:bg-card aria-pressed:shadow-sm aria-pressed:hover:bg-card dark:aria-pressed:bg-foreground/14 dark:aria-pressed:hover:bg-foreground/14", TOUCH)}
               aria-pressed={tab === each}
               onClick={() => setTab(each)}
             >
@@ -180,7 +180,7 @@ export function TaskList({ tasks, error, channels, channel, selectedId, adding, 
                       <Icon name="Calendar" aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1 truncate">{s.title}</span>
                       <time dateTime={new Date(s.nextRunAt!).toISOString()} className="shrink-0 text-xs leading-5 text-muted-foreground">
-                        {new Date(s.nextRunAt!).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
+                        {timeOf(s.nextRunAt!)}
                       </time>
                     </li>
                   ))}

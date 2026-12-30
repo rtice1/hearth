@@ -222,13 +222,13 @@ test("keyboard commands follow the channel that is open", async () => {
 test("schedules can be switched, edited, planned and all paused", async () => {
   const page = render("tasks/c1");
   fireEvent.click(await page.findByRole("button", { name: "Scheduled" }));
-  await page.findByText("Weekdays at 08:30");
+  await page.findByText(/^Weekdays at 0?8:30/);
   fireEvent.click(page.getByRole("switch", { name: "Check fares" }));
   await waitFor(() => expect(actions.at(-1)).toEqual({ id: "s1", on: false }));
   fireEvent.click(page.getByRole("switch", { name: "Pause everything" }));
   await waitFor(() => expect(actions.at(-1)).toMatchObject({ paused: true, dailyLimit: 10 }));
 
-  fireEvent.click(page.getByText("Weekdays at 08:30"));
+  fireEvent.click(page.getByText(/^Weekdays at 0?8:30/));
   fireEvent.change(await page.findByLabelText("Time"), { target: { value: "09:05" } });
   fireEvent.click(page.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(actions.at(-1)).toMatchObject({ id: "s1", channelId: "c1", cron: "5 9 * * 1-5" }));
