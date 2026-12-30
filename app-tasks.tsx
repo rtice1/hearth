@@ -31,6 +31,18 @@ const ORDER = Object.keys(STATES) as TaskView["state"][];
 const WAITING: TaskView["state"][] = ["needs-input", "review", "failed", "stopped"];
 const isClosed = (task: TaskView) => task.state === "done" || task.state === "canceled";
 
+type Load = Promise<{ tasks: TaskView[] }>;
+const loads = new Map<string | null, Load>();
+/** The page, the sidebar and the badge all load after the same signal, so they share one request. It is let go at once, so a later signal never gets an older answer. */
+function loadTasks(also: string | null, call: () => Load): Load {
+  let load = loads.get(also);
+  if (!load) {
+    loads.set(also, (load = call()));
+    setTimeout(() => loads.delete(also), 0);
+  }
+  return load;
+}
+
 export function useTasks(subPath: string) {
   const rpc = useRpc<typeof rpcContract>();
   const [tasks, setTasks] = useState<TaskView[] | null>(null);
@@ -38,7 +50,7 @@ export function useTasks(subPath: string) {
   const also = subPath.startsWith("task/") ? subPath.slice(5) : null;
   const refetch = useCallback(async () => {
     try {
-      setTasks((await rpc.call("tasks", also ? { also } : null)).tasks);
+      setTasks((await loadTasks(also, () => rpc.call("tasks", also ? { also } : null))).tasks);
       setError(null);
     } catch (cause) {
       setError(messageOf(cause));

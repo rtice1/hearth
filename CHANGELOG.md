@@ -8,6 +8,22 @@ What changed for people who use Hearth. The format follows [Keep a Changelog](ht
 
 - Hearth is now under the MIT license.
 
+### Changed
+
+- A new note no longer makes a full copy of every Claude chat. The chat is told in place and answers with one short line. After this update, each Claude chat is copied one last time when you first open it.
+- Two channels can no longer have the same name, because agents find channels by name. Channels that already share one keep working, but rename one of them.
+- The page, the sidebar and the badge load the task list together instead of three times.
+
+### Fixed
+
+- A task that waited to start while its channel's chat was updated reported to the hidden old chat.
+- Asking a finished task for a change after "Start new chat" sent the result to the past chat.
+- A chat could stay muted after quiet hours, or alert during them, when bb did not accept the change the first time.
+- "Start new chat" lost the channel's alert level.
+- Auto-fix skipped every comment after the first 20.
+- Everything could miss a channel's finished tasks when many others had finished since.
+- Two windows could start two reviews of the same task.
+
 ## [0.1.0] - 2026-12-30
 
 The first release.

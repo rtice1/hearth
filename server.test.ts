@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import {
 import { afterEach, expect, test, vi } from "vitest";
 import type { ChannelView, Settings } from "./contract";
 import plugin from "./server";
+import { MIGRATIONS } from "./store";
 import { taskState } from "./tasks";
 
 const settings: Settings = {
@@ -550,6 +552,8 @@ test("a chat that was told something else is updated in a full copy, which takes
   await t.tool("create_task", job, "thr_1");
   expect((await t.find(id)).outdated).toBe(false);
   await t.call("add_memory", { id: "everything", text: "Prefers trains" });
+  await t.call("save", { id, settings: { ...settings, name: "Trips" }, newChat: false });
+  t.update.mockClear();
   expect((await t.find(id)).outdated).toBe(true);
 
   // The running task still has to report to this chat.
@@ -590,6 +594,7 @@ test("a Pi chat is updated in place, and a failed update leaves the chat as it w
   expect(t.stop).toHaveBeenCalledWith({ threadId: "thr_1" });
   expect(await t.find(pi)).toMatchObject({ threadId: "thr_1", outdated: false });
 
+  await t.call("save", { id: claude, settings: { ...settings, name: "Office" }, newChat: false });
   t.fork.mockRejectedValueOnce(new Error("No room"));
   await expect(t.call("refresh_chat", { id: claude })).rejects.toThrow("No room");
   expect(await t.find(claude)).toMatchObject({ threadId: "thr_2", outdated: true });
@@ -603,6 +608,96 @@ test("a chat's own note does not make it outdated, but it does so for the others
   await t.tool("remember", { note: "Prefers trains" }, main);
   expect((await t.find("everything")).outdated).toBe(false);
   expect((await t.find(id)).outdated).toBe(true);
+});
+
+test("new notes alone are told to the chat in place, and its answer is not news", async () => {
+  const t = await setup();
+  const id = await t.create();
+  await t.greet("thr_1");
+  t.markRead.mockClear();
+  await t.call("add_memory", { id: "everything", text: "Prefers trains" });
+  t.send.mockRejectedValueOnce(new Error("Offline"));
+  await expect(t.call("refresh_chat", { id })).rejects.toThrow("Offline");
+  expect((await t.find(id)).outdated).toBe(true);
+
+  expect(await t.call("refresh_chat", { id })).toEqual({ updated: true });
+  expect(t.send.mock.calls.at(-1)![0]).toMatchObject({ threadId: "thr_1", input: [{ visibility: "agent-only", text: expect.stringContaining("Prefers trains") }] });
+  expect(t.fork).not.toHaveBeenCalled();
+  expect(await t.find(id)).toMatchObject({ threadId: "thr_1", outdated: false });
+  await vi.waitFor(() => expect(t.markRead).toHaveBeenCalledWith({ threadId: "thr_1" }));
+
+  const [note] = (await t.call("memories", { id: "everything" })).memories;
+  await t.call("remove_memory", { id: "everything", memoryId: note.id });
+  await t.call("refresh_chat", { id });
+  expect(t.send.mock.calls.at(-1)![0].input[0].text).toContain("There are none now");
+});
+
+test("a task that waited while its channel's chat was replaced reports to the new chat", async () => {
+  const t = await setup();
+  const main = await t.startEverything();
+  await t.create({ name: "House" });
+  const travel = await t.create();
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const original = t.callRpc.getMockImplementation()!;
+  t.callRpc.mockImplementationOnce(async (args: any) => (await held, original(args)));
+  const first = t.tool("create_task", { ...job, channel: "House" }, main);
+  const second = t.tool("create_task", { ...job, channel: "Travel" }, main);
+  await vi.waitFor(() => expect(t.callRpc).toHaveBeenCalled());
+  await t.call("save", { id: travel, settings: { ...settings, name: "Trips" }, newChat: false });
+  expect(await t.call("refresh_chat", { id: travel })).toEqual({ updated: true });
+  const { threadId } = await t.find(travel);
+  expect(threadId).not.toBe("thr_3");
+  release();
+  await first;
+  expect(await second).toContain(`/threads/${threadId}`);
+  expect(t.spawn.mock.calls.at(-1)![0].parentThreadId).toBe(threadId);
+  expect(t.send.mock.calls.at(-1)![0].threadId).toBe(threadId);
+});
+
+test("a finished task that gets more work reports to the channel's new chat", async () => {
+  const t = await setup();
+  const id = await t.create();
+  await t.tool("create_task", job, "thr_1");
+  await t.call("task_action", { id: (await t.tasks())[0].id, action: "done" });
+  await t.call("save", { id, settings: { ...settings, purpose: "Plan long trips" }, newChat: true });
+  await vi.waitFor(async () => expect((await t.find(id)).threadId).toBe("thr_3"));
+  await t.harness.behavior.emitThreadEvent("thread.active", { thread: makeThreadResponse({ id: "thr_2", parentThreadId: "thr_1" }) } as any);
+  await vi.waitFor(() => expect(t.update).toHaveBeenCalledWith({ threadId: "thr_2", parentThreadId: "thr_3", parentNotifications: "off" }));
+});
+
+test("two channels cannot share a name, archived or not", async () => {
+  const t = await setup();
+  const id = await t.create();
+  const other = await t.create({ name: "House" });
+  await expect(t.create({ name: "travel " })).rejects.toThrow("already exists");
+  await expect(t.create({ name: "Everything" })).rejects.toThrow("already exists");
+  await expect(t.call("save", { id: other, settings: { ...settings, name: "TRAVEL" }, newChat: false })).rejects.toThrow("already exists");
+  await t.call("save", { id, settings: { ...settings, name: "travel" }, newChat: false });
+  await t.call("archive", { id, archived: true });
+  await expect(t.create()).rejects.toThrow("archived");
+  expect(await t.channels()).toHaveLength(3);
+});
+
+test("a channel's status shows its own finished tasks, however many others finished later", async () => {
+  const t = await setup();
+  const main = await t.startEverything();
+  await t.create();
+  await t.create({ name: "House" });
+  const finish = async (title: string, channel: string) => {
+    await t.tool("create_task", { ...job, title, channel }, main);
+    await t.call("task_action", { id: (await t.tasks()).find((each: any) => each.title === title).id, action: "done" });
+  };
+  await finish("Night train", "Travel");
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  for (let n = 0; n < 20; n++) await finish(`Chore ${n}`, "House");
+  expect(await t.tool("channel_status", { channel: "Travel" }, main)).toContain("Night train");
+});
+
+test("released database changes stay as they are", () => {
+  // Installs skip the ones they already ran, so new ones go at the end. Raise both numbers when a release has new ones.
+  const released = { count: 34, hash: "0c53cbda54a292eb3df3ff7d462f305abbbef40a8e0c84ec3dafd7eec7a6c95a" };
+  expect(createHash("sha256").update(JSON.stringify(MIGRATIONS.slice(0, released.count))).digest("hex")).toBe(released.hash);
 });
 
 test("task state comes from the tracker and the live chat together", () => {
@@ -787,6 +882,43 @@ test("quiet hours hold work, start it once afterwards, and give alerts their old
     expect(t.tracker.size).toBe(1);
     expect([...t.levels]).toEqual([["thr_2", "input-only"], ["thr_1", "inherit"]]);
   }));
+
+test("a chat that could not be muted or unmuted is tried again", () =>
+  onClock(async () => {
+    at("23:30");
+    const t = await withSchedules();
+    await t.create();
+    await t.create({ name: "House" });
+    t.levels.set("thr_1", "input-only");
+    const working = t.callRpc.getMockImplementation()!;
+    const failing = (threadId: string) =>
+      t.callRpc.mockImplementation(async (args: any) => {
+        if (args.method === "threadNotifications.set" && args.input.threadId === threadId) throw new Error("Busy");
+        return working(args);
+      });
+    failing("thr_1");
+    await t.settle({ quiet: { on: true, from: "22:00", to: "07:00" } });
+    expect(Object.fromEntries(t.levels)).toEqual({ thr_1: "input-only", thr_2: "muted" });
+    t.callRpc.mockImplementation(working);
+    await t.tick();
+    expect(t.levels.get("thr_1")).toBe("muted");
+
+    vi.setSystemTime(new Date("2026-12-31T07:00:00"));
+    failing("thr_1");
+    await t.tick();
+    expect(Object.fromEntries(t.levels)).toEqual({ thr_1: "muted", thr_2: "inherit" });
+    t.callRpc.mockImplementation(working);
+    await t.tick();
+    expect(t.levels.get("thr_1")).toBe("input-only");
+  }));
+
+test("a new chat keeps the channel's alert level", async () => {
+  const t = await withSchedules();
+  const id = await t.create();
+  t.levels.set("thr_1", "muted");
+  await t.call("save", { id, settings: { ...settings, purpose: "Plan long trips" }, newChat: true });
+  await vi.waitFor(() => expect(t.levels.get("thr_2")).toBe("muted"));
+});
 
 test("a held run is dropped when its schedule is switched off", () =>
   onClock(async () => {
@@ -1020,6 +1152,28 @@ test("auto-fix is off at first, answers each failure once, ignores strangers and
   }
   expect(t.told()).toHaveLength(before + 3);
   expect((await t.code()).autofix).toMatchObject({ on: false, note: expect.stringContaining("3 tries") });
+});
+
+test("auto-fix answers a long list of comments in parts and skips none", async () => {
+  const t = await withCode();
+  t.git.pull = PULL;
+  onGitHub({ checks: [], comments: Array.from({ length: 25 }, (_, n) => by(`c${n}`, "OWNER", `Remark ${n}.`)) });
+  const before = t.told().length;
+  await t.call("set_autofix", { id: t.task.id, on: true });
+  await vi.waitFor(() => expect(t.told()).toHaveLength(before + 1));
+  await t.watch();
+  await t.watch();
+  const asked = t.told().slice(before);
+  expect(asked).toHaveLength(2);
+  for (let n = 0; n < 25; n++) expect(asked.filter((text) => text.includes(`Remark ${n}.`))).toHaveLength(1);
+});
+
+test("two windows cannot start two reviews", async () => {
+  const t = await withCode();
+  const from = t.spawn.mock.calls.length;
+  const results = await Promise.allSettled([t.call("start_review", { id: t.task.id }), t.call("start_review", { id: t.task.id })]);
+  expect(results.map((each) => each.status).sort()).toEqual(["fulfilled", "rejected"]);
+  expect(t.spawn.mock.calls.length).toBe(from + 1);
 });
 
 test("auto-fix waits for running checks, pauses with everything else and stops after a merge", async () => {

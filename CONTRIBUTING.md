@@ -57,7 +57,7 @@ CI runs all four. It cannot check how agents behave, so do that by hand in your 
 
 ## Rules that are easy to miss
 
-- **Database:** add changes at the end of `MIGRATIONS` in `store.ts`. Never edit or reorder the ones there, because they already ran for others.
+- **Database:** add changes at the end of `MIGRATIONS` in `store.ts`. Never edit or reorder the ones there, because they already ran for others. A test holds a hash of the released ones. Raise its two numbers in the pull request that makes a release.
 - **Agents' instructions:** chats notice changed instructions by themselves. Raise `BRIEFING` in `store.ts` only when a tool's own description or inputs change.
 - **The plugin's id stays `channels`.** bb stores everyone's data under it.
 - **`app.tsx` and the other screens** import only types from `contract.ts`.

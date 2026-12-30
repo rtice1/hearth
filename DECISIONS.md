@@ -144,10 +144,12 @@ Choices and findings that differ from PLAN.md.
 - Opening a chat brings it up to date by itself, so nobody has to press "Start new chat". That button stays in settings, for a fresh start and for changes to the agent, purpose, permissions, project or machine.
 - Hearth keeps a fingerprint of what each chat was told: its instructions, tools and notes. Only a chat whose fingerprint changed is updated. This also brings new notes to chats that already run. Raise `BRIEFING` only when a tool's own description or inputs change.
 - A chat's own note does not count as a change, because the chat wrote it.
+- When only notes changed, a Claude chat is not copied. It gets the notes as a hidden message and answers with one short line, which is marked as read. bb has no way to tell a chat something without an answer: its message hook can only allow, hold or refuse a message.
 - Pi reads its instructions again when its session restarts, so Hearth stops the idle session. Claude keeps its first instructions for as long as a chat lives, so Hearth forks the chat with the new ones as hidden context. The copy has every message and Claude remembers them. Clearing the chat was tried first, and lost both.
 - The old copy is hidden, not archived: archiving in bb takes the chat's tasks along. Old copies stay in bb and are not listed as past chats.
 - A chat waits while it or one of its tasks works, while it has a question open, and while there is unsent text on this device. It tries again after the next turn or the next time it is opened.
 - A finished task from before an update joins the new copy only when it works again. bb then tells the chat about it, which costs one short reply. bb has no quiet way to do this.
+- A finished task keeps its old chat after "Start new chat", and moves to the current one when it works again.
 - If an update fails, the chat stays as it was and a banner offers "Try again".
 
 ## Tasks live in their channel

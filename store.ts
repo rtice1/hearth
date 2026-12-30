@@ -3,7 +3,8 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { PERSONAL_PROJECT, type Channel, type Finding, type Settings } from "./contract";
 
 // Append-only: bb rejects edits to statements that have already run.
-const MIGRATIONS = [
+/** Only add at the end: each install remembers how many it has run. */
+export const MIGRATIONS = [
   `CREATE TABLE channels (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ('everything', 'channel')),
@@ -250,6 +251,12 @@ export function openStore(storage: BbPluginApi["storage"]) {
       )
       .run({ ...s, id });
 
+  const latestCopy = (threadId: string) =>
+    db.prepare<[string], string>("SELECT thread_id FROM chat_copies WHERE old_id = ?").pluck().get(threadId) ?? threadId;
+  /** The channel a chat belongs to, now or in the past. */
+  const channelOfChat = (threadId: string) =>
+    db.prepare<[string], string>("SELECT channel_id FROM channel_threads WHERE thread_id = ?").pluck().get(threadId);
+
   const channelsOnly = () => list().filter((c) => c.kind === "channel");
   /** Group names in the order they are listed, which is that of their first channel. */
   const groupsOf = (channels: Channel[]) => [...new Set(channels.flatMap((c) => c.group ?? []))];
@@ -289,11 +296,12 @@ export function openStore(storage: BbPluginApi["storage"]) {
     list: (channelId: string | null, also: string | null = null) =>
       linksWhere(
         `WHERE coalesce(channel_id = ?, 1) AND (closed_at IS NULL OR ? IN (id, parent_id) OR id IN
-         (SELECT id FROM task_links WHERE closed_at IS NOT NULL AND parent_id IS NULL ORDER BY closed_at DESC LIMIT 20)
+         (SELECT id FROM task_links WHERE coalesce(channel_id = ?, 1) AND closed_at IS NOT NULL AND parent_id IS NULL ORDER BY closed_at DESC LIMIT 20)
          OR parent_id IN (SELECT id FROM task_links WHERE closed_at IS NULL))
          ORDER BY created_at DESC`,
         channelId,
         also,
+        channelId,
       ),
     create: (link: Pick<TaskLink, "id" | "requestKey" | "channelId" | "originThreadId" | "parentId" | "title" | "instructions" | "doneWhen">) =>
       db
@@ -454,17 +462,20 @@ export function openStore(storage: BbPluginApi["storage"]) {
       return linksWhere(`WHERE ${where} ORDER BY created_at DESC LIMIT 20`, ...values);
     },
     allLinks: () => linksWhere("WHERE thread_id IS NOT NULL ORDER BY created_at"),
-    /** The channel a chat belongs to, now or in the past. */
-    latestCopy: (threadId: string) =>
-      db.prepare<[string], string>("SELECT thread_id FROM chat_copies WHERE old_id = ?").pluck().get(threadId) ?? threadId,
-    channelOfChat: (threadId: string) =>
-      db.prepare<[string], string>("SELECT channel_id FROM channel_threads WHERE thread_id = ?").pluck().get(threadId),
+    latestCopy,
+    channelOfChat,
+    /** Where results for a chat go: its channel's chat of today, or the chat itself if it is a task's. */
+    currentChat(threadId: string) {
+      const latest = latestCopy(threadId);
+      return get(channelOfChat(latest) ?? "")?.threadId ?? latest;
+    },
     tasksProject: (id: string) =>
       db.prepare<[string], string | null>("SELECT tasks_project_id FROM channels WHERE id = ?").pluck().get(id) ?? null,
     setTasksProject: (id: string, projectId: string) =>
       db.prepare("UPDATE channels SET tasks_project_id = ? WHERE id = ?").run(projectId, id),
     outdated: (id: string, brief: string) =>
       db.prepare("SELECT 1 FROM channels WHERE id = ? AND thread_id IS NOT NULL AND brief IS NOT ?").get(id, brief) !== undefined,
+    brief: (id: string) => db.prepare<[string], string | null>("SELECT brief FROM channels WHERE id = ?").pluck().get(id) ?? null,
     briefed: (id: string, brief: string) => db.prepare("UPDATE channels SET brief = ? WHERE id = ?").run(brief, id),
     get,
     list,

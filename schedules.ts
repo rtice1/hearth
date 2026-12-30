@@ -235,6 +235,8 @@ ${list("Scheduled today", today.map((s) => `- ${new Date(s.nextRunAt!).toTimeStr
   const alerts = <T>(method: string, input: Record<string, unknown>, output: z.ZodType<T>) =>
     bb.sdk.plugins.callRpc({ pluginId: "push-notifications", method: `threadNotifications.${method}`, input: input as never, outputSchema: output });
 
+  /** Chats that could not be muted, to try again. */
+  const unmuted = new Set<string>();
   /** Mutes our chats in quiet hours and puts each one's own level back afterwards. A muted chat also mutes its tasks. */
   async function syncAlerts(quiet: boolean) {
     const saved = z.record(z.string(), level).catch({}).parse((await bb.storage.kv.get(MUTED)) ?? {});
@@ -242,29 +244,41 @@ ${list("Scheduled today", today.map((s) => `- ${new Date(s.nextRunAt!).toTimeStr
       (await alerts("list", { threadIds }, z.object({ threads: z.record(z.string(), z.object({ own: level })) }))).threads;
     if (quiet) {
       const fresh = store.list().flatMap((c) => (c.threadId && !(c.threadId in saved) ? [c.threadId] : []));
-      if (!fresh.length) return;
-      const own = await levels(fresh);
-      // Saved first, so a crash halfway cannot lose what to go back to.
-      await bb.storage.kv.set(MUTED, { ...saved, ...Object.fromEntries(fresh.map((id): [string, Level] => [id, own[id]?.own ?? "inherit"])) });
-      for (const threadId of fresh) await alerts("set", { threadId, level: "muted" }, z.unknown());
+      if (fresh.length) {
+        const own = await levels(fresh);
+        // Saved first, so a crash halfway cannot lose what to go back to.
+        await bb.storage.kv.set(MUTED, { ...saved, ...Object.fromEntries(fresh.map((id): [string, Level] => [id, own[id]?.own ?? "inherit"])) });
+        fresh.forEach((id) => unmuted.add(id));
+      }
+      for (const threadId of [...unmuted])
+        await alerts("set", { threadId, level: "muted" }, z.unknown()).then(
+          () => unmuted.delete(threadId),
+          (error) => bb.log.warn(`Could not mute ${threadId} for quiet hours: ${message(error)}`),
+        );
       return;
     }
+    unmuted.clear();
     const ids = Object.keys(saved);
     if (!ids.length) return;
     const own = await levels(ids);
+    const left: Record<string, Level> = {};
     for (const threadId of ids)
       // Leave it if the user picked another level meanwhile. A deleted chat has nothing to restore.
-      if (own[threadId]?.own === "muted") await alerts("set", { threadId, level: saved[threadId] }, z.unknown()).catch(() => {});
-    await bb.storage.kv.delete(MUTED);
+      if (own[threadId]?.own === "muted") await alerts("set", { threadId, level: saved[threadId] }, z.unknown()).catch((error) => {
+          left[threadId] = saved[threadId]!;
+          bb.log.warn(`Could not give ${threadId} its alerts back, trying again soon: ${message(error)}`);
+        });
+    if (Object.keys(left).length) await bb.storage.kv.set(MUTED, left);
+    else await bb.storage.kv.delete(MUTED);
   }
 
-  /** A chat's copy keeps its alert level, also the one to go back to after quiet hours. */
+  /** The chat that follows another keeps its alert level, also the one to go back to after quiet hours. */
   const moveAlerts = (from: string, to: string) =>
     inOrder(async () => {
       const own = (await alerts("list", { threadIds: [from] }, z.object({ threads: z.record(z.string(), z.object({ own: level })) }))).threads[from]?.own;
       if (own && own !== "inherit") await alerts("set", { threadId: to, level: own }, z.unknown());
-      const { [from]: before, ...rest } = z.record(z.string(), level).catch({}).parse((await bb.storage.kv.get(MUTED)) ?? {});
-      if (before) await bb.storage.kv.set(MUTED, { ...rest, [to]: before });
+      const saved = z.record(z.string(), level).catch({}).parse((await bb.storage.kv.get(MUTED)) ?? {});
+      if (saved[from]) await bb.storage.kv.set(MUTED, { ...saved, [to]: saved[from] });
     });
 
   function tick() {
