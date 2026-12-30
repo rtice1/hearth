@@ -5,6 +5,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Icon } from "@/components/ui/icon";
 import { ListLoadingPlaceholder } from "@/components/ui/list-loading-placeholder";
 import { cn } from "@/lib/utils";
+import { PANEL } from "./commands";
 import type { CodeView, Finding, rpcContract, TaskView } from "./contract";
 import { messageOf, Problem, SectionLabel, Spinner, Switch, TOUCH } from "./ui";
 
@@ -189,7 +190,7 @@ export function Changes({ task }: { task: TaskView }) {
               </Button>
             )}
             {review?.threadId && (
-              <Button size="sm" variant="ghost" className={cn("rounded-full", TOUCH)} onClick={() => navigate.toThread(review.threadId!)}>
+              <Button size="sm" variant="ghost" className={cn("rounded-full", TOUCH)} onClick={() => navigate.toPluginPanel(PANEL, { subPath: `chat/${review.threadId}` })}>
                 Open its chat
               </Button>
             )}

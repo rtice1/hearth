@@ -1,4 +1,4 @@
-import { Children, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { Children, useEffect, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import {
   definePluginApp,
   useBbNavigate,
@@ -460,7 +460,7 @@ function SettingsForm({ channel, defaults, group, onSaved, refetch }: {
             <ul>
               {channel.pastChats.map((chat) => (
                 <li key={chat.threadId}>
-                  <Row onClick={() => navigate.toThread(chat.threadId)}>Ended {new Date(chat.endedAt).toLocaleString()}</Row>
+                  <Row onClick={() => navigate.toPluginPanel(PANEL, { subPath: `chat/${chat.threadId}` })}>Ended {new Date(chat.endedAt).toLocaleString()}</Row>
                 </li>
               ))}
             </ul>
@@ -559,7 +559,7 @@ function TabBar({ tab, waiting, open }: { tab: Tab; waiting: number; open: (tab:
   );
 }
 
-/** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "new", "new/<id of a channel in the same group>", "tasks", "tasks/<channel id>", "tasks/<channel id>/add", "task/<id>", "library", "library/<channel id>", "item/<id>", "search", "import". */
+/** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "new", "new/<id of a channel in the same group>", "tasks", "tasks/<channel id>", "tasks/<channel id>/add", "task/<id>", "library", "library/<channel id>", "item/<id>", "search", "import", "chat/<thread id>" for a chat without a page of its own. */
 function ChannelsPanel({ subPath }: { subPath: string }) {
   const navigate = useBbNavigate();
   const { channels, error, refetch } = useChannels(subPath);
@@ -578,6 +578,27 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   // Replace, so the system Back gesture does not reopen the page just closed.
   const back = (to: string) => navigate.toPluginPanel(PANEL, { subPath: to, replace: true });
 
+  const [chat, setChat] = useState<{ threadId: string; title: string; channelId: string | null } | null>(null);
+  useEffect(() => {
+    if (id !== "chat" || !view) return;
+    let current = true;
+    rpc.call("chat_page", { threadId: view }).then(
+      ({ to, ...found }) => current && (to === null ? setChat({ threadId: view, ...found }) : back(to)),
+      (cause) => current && setMenuError(messageOf(cause)),
+    );
+    return () => void (current = false);
+  }, [rpc, id, view]);
+  /** Links to chats, anywhere on the page and in bb's own chat, open here instead of in bb's thread view. */
+  const stay = (event: MouseEvent) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = (event.target as Element).closest?.("a[href]") as HTMLAnchorElement | null;
+    const threadId = link && link.origin === location.origin && /^(?:\/projects\/[^/]+)?\/threads\/([^/]+)\/?$/.exec(link.pathname)?.[1];
+    if (!threadId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const known = channels?.find((c) => c.threadId === threadId)?.id ?? tasks.tasks?.find((t) => t.threadId === threadId)?.id;
+    open(!known ? `chat/${threadId}` : channels?.some((c) => c.id === known) ? known : `task/${known}`);
+  };
   const everything = channels?.find((c) => c.kind === "everything");
   // For keyboard commands, which run outside React.
   useEffect(() => {
@@ -595,6 +616,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
     return error ? <div className="p-4"><Problem>{error}</Problem></div> : <ListLoadingPlaceholder label="Loading channels" />;
   const creating = id === NEW;
   const importing = id === "import";
+  const reading = id === "chat";
   const item = id === "item" ? library.items?.find((f) => f.id === view) : undefined;
   if (id === "item" && !library.items && !library.error) return <ListLoadingPlaceholder label="Loading file" />;
   // A file that is gone shows the list instead.
@@ -603,12 +625,12 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   // A task still loading, or gone, shows the list instead.
   const onTasks = id === "tasks" || (id === "task" && !task);
   // An unknown address opens Everything, like an empty one.
-  const channel = channels.find((c) => c.id === (task?.channelId ?? item?.channelId ?? (onTasks || id === "library" ? view : id))) ?? everything;
-  const settings = creating || (!task && !onTasks && !onLibrary && !item && !importing && view === "settings");
-  const chatting = !settings && !task && !onTasks && !onLibrary && !item && !importing;
+  const channel = channels.find((c) => c.id === (task?.channelId ?? item?.channelId ?? (reading ? chat?.channelId : null) ?? (onTasks || id === "library" ? view : id))) ?? everything;
+  const settings = creating || (!task && !onTasks && !onLibrary && !item && !importing && !reading && view === "settings");
+  const chatting = !settings && !task && !onTasks && !onLibrary && !item && !importing && !reading;
   const all = channel.kind === "everything";
   const newGroup = creating ? channels.find((c) => c.id === view)?.group : undefined;
-  const title = task ? task.title : item ? item.title : onLibrary ? (all ? "Library" : `${channel.name} library`) : importing ? "Continue a Claude Code chat" : creating ? (newGroup ? `New channel in ${newGroup}` : "New channel") : onTasks ? (all ? "All tasks" : `${channel.name} tasks`) : channel.name;
+  const title = task ? task.title : item ? item.title : onLibrary ? (all ? "Library" : `${channel.name} library`) : reading ? (chat?.title ?? "Chat") : importing ? "Continue a Claude Code chat" : creating ? (newGroup ? `New channel in ${newGroup}` : "New channel") : onTasks ? (all ? "All tasks" : `${channel.name} tasks`) : channel.name;
   const waiting = tasks.waiting.filter((t) => all || t.channelId === channel.id).length;
   const working =
     channel.status === "working" ||
@@ -640,7 +662,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
     />
   );
   return (
-    <div className="@container h-full min-h-0" style={{ "--channel": channel.color } as CSSProperties}>
+    <div className="@container h-full min-h-0" onClickCapture={stay} style={{ "--channel": channel.color } as CSSProperties}>
       <div className="flex h-full min-h-0">
         <section aria-label={title} className="group/page relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
           {!settings && <Beam active={working} />}
@@ -651,7 +673,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
           ) : (
             <>
               <header className="flex h-12 shrink-0 items-center gap-2 px-2 @3xl:px-4">
-                {(settings || importing) && <IconButton icon="ChevronLeft" label="Back" onClick={() => back(importing ? NEW : creating ? "" : channel.id)} />}
+                {(settings || importing || reading) && <IconButton icon="ChevronLeft" label="Back" onClick={() => reading ? history.back() : back(importing ? NEW : creating ? "" : channel.id)} />}
                 <h2 className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium">
                   {chatting ? (
                     <ChannelMenu
@@ -692,6 +714,8 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
                 list()
               ) : onLibrary ? (
                 <LibraryPage key={channel.id} library={library} channels={channels} channel={channel} focus={id === "search"} open={open} />
+              ) : reading ? (
+                chat?.threadId === view ? <ChatView threadId={view} /> : !menuError && <ListLoadingPlaceholder label="Loading chat" />
               ) : importing ? (
                 <ImportPage agent={everything.providerId && (everything.providerId === "claude-code" ? "Claude" : "Pi")} open={back} />
               ) : settings ? (
@@ -706,7 +730,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
               ) : (
                 <Chat key={channel.id} channel={channel} openSettings={openSettings} />
               )}
-              {!settings && !importing && (
+              {!settings && !importing && !reading && (
                 <TabBar
                   tab={onTasks ? "tasks" : onLibrary ? "library" : "chat"}
                   waiting={waiting}

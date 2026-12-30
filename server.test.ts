@@ -1071,3 +1071,10 @@ test("a Claude Code chat continues in a new channel without its tool output", as
     rmSync(root, { recursive: true });
   }
 });
+
+test("every chat has a place in Hearth", async () => {
+  const t = await withLead();
+  expect(await t.call("chat_page", { threadId: "thr_1" })).toMatchObject({ to: t.id, channelId: t.id });
+  expect(await t.call("chat_page", { threadId: t.lead.threadId })).toMatchObject({ to: `task/${t.lead.id}`, title: "Landing page" });
+  expect(await t.call("chat_page", { threadId: "thr_foreign" })).toMatchObject({ to: null, channelId: null });
+});

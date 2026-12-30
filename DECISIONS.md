@@ -133,3 +133,8 @@ Choices and findings that differ from PLAN.md.
 - The user can talk a topic through in Everything, as in Duet. Work that comes out of it becomes a task in the channel that fits, with what was settled in its instructions, and its result comes back to Everything. If no channel fits, Everything asks.
 - Everything has no web or file tools, so it talks from what the model knows and offers a task to check anything that may be out of date.
 - `BRIEFING` is 7. `test/routing.json` has a conversation that turns into a task.
+
+## Links to chats
+
+- Inside Hearth, a click on a link to a chat opens that channel or task here, not bb's thread view. This includes links in bb's own chat, such as the parent under the message box. A chat with no page of its own (a review, a past chat, any other bb thread) opens on a plain page in Hearth.
+- Only real links can be caught. Things in bb's chat that navigate in code, such as forking a message, still open in bb. So do "Open in bb" and Cmd+click, on purpose.
