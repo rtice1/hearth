@@ -1,6 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { listAgents } from "./agents";
 import { PERSONAL_PROJECT, rpcContract, type Channel, type ChannelView, type Settings } from "./contract";
+import { createLibrary } from "./library";
 import { openStore } from "./store";
 import { createSchedules } from "./schedules";
 import { createSummaries } from "./summaries";
@@ -14,6 +15,7 @@ const SUMMARY_PROMPT = `This chat is about to continue in a new thread. Write a 
 const WORKSPACE = `You are running inside Channels, a workspace in bb. It has one main chat called Everything, plus channels. A channel is one topic with a name, a purpose, its own agent and model, and its own long-running chat. In this workspace "channel" always means one of these. The user sees them in the Channels page of bb and can edit each one under its Settings.
 A task is a piece of real work. It runs in its own chat with the channel's agent, appears under Tasks in the Channels page, and reports back to the chat that started it. When a task's result arrives, tell the user briefly. Only the user marks a task done.
 A schedule starts a task at set times. When the user wants something done regularly, call create_schedule once instead of create_task. It stays off until the user switches it on under Tasks, Scheduled, so tell them that. Schedules always repeat, so say so if they ask for a single later time. Use stop_schedule to switch one off.
+The Library in the Channels page lists the documents, pages, images and data files that tasks made. When the user looks for earlier work, call search_workspace. To keep a page or document up to date, such as a dashboard, first have a task make it, then call create_schedule with that file.
 Call list_channels when you need to know what exists, which agents are available, or how this chat is set up. Manage channels only with the tools you are given. Never read or change the plugin's source code, database or API to do it. If you have no tool for something, say so and point to Settings.`;
 
 const TASK_RULE = `Decide this first for every message:
@@ -81,7 +83,7 @@ export default function plugin(bb: BbPluginApi) {
       return { tools: ["finish_task"], skills: [], instructions: TASK_INSTRUCTIONS };
     const channel = store.get(String(pluginMetadata.channelId));
     if (!channel) return { tools: [], skills: [] };
-    const tools = channel.kind === "everything" ? ["list_channels", "channel_status", "create_task", "create_schedule", "stop_schedule", "create_channel", "update_channel"] : ["list_channels", "create_task", "create_schedule", "stop_schedule"];
+    const tools = channel.kind === "everything" ? ["list_channels", "channel_status", "search_workspace", "create_task", "create_schedule", "stop_schedule", "create_channel", "update_channel"] : ["list_channels", "search_workspace", "create_task", "create_schedule", "stop_schedule"];
     // A replacement thread starts before its settings are saved.
     const next = thread.id === channel.threadId ? undefined : switching.get(channel.id);
     return { tools, skills: [], instructions: instructionsFor({ ...channel, ...next }) };
@@ -213,8 +215,9 @@ export default function plugin(bb: BbPluginApi) {
 
   const tasks = createTasks(bb, store, liveThreads);
   const schedules = createSchedules(bb, store, tasks);
+  const library = createLibrary(bb, store);
   const summaries = createSummaries(bb, store, nextReply);
-  registerChannelTools(bb, { store, save, tasks, schedules, status: async (channels) => {
+  registerChannelTools(bb, { store, save, tasks, schedules, library, status: async (channels) => {
     const live = await liveChats(channels);
     return channels.map((channel) => statusOf(channel, live.get(channel.threadId ?? "")));
   } });
@@ -279,8 +282,8 @@ export default function plugin(bb: BbPluginApi) {
       return null;
     },
 
-    async tasks() {
-      return { tasks: await tasks.view(null) };
+    async tasks(input) {
+      return { tasks: await tasks.view(null, input?.also) };
     },
 
     task_details: ({ id }) => tasks.details(id),
@@ -305,8 +308,34 @@ export default function plugin(bb: BbPluginApi) {
       return { schedules: await schedules.view() };
     },
 
+    library: () => ({ items: library.view() }),
+
+    update_item({ id, title, pinned }) {
+      library.need(id);
+      if (title !== null) store.library.rename(id, title);
+      if (pinned !== null) store.library.pin(id, pinned);
+      changed();
+      return null;
+    },
+
+    async remove_item({ id }) {
+      for (const s of store.schedules.list()) if (s.itemId === id) await schedules.remove(s.id);
+      store.library.hide(id);
+      changed();
+      return null;
+    },
+
+    async ask_item({ id, text }) {
+      const item = library.need(id);
+      await tasks.say(item.linkId, `About ${JSON.stringify(item.path)}: ${text}\n\nChange that same file, then call finish_task again with what changed.`, true);
+      return null;
+    },
+
+    search: async ({ query }) => ({ hits: await library.search(query) }),
+
     async save_schedule({ id, channelId, ...input }) {
       const channel = need(channelId);
+      if (input.itemId && library.need(input.itemId).channelId !== channelId) throw new Error("That file belongs to another channel.");
       if (channel.kind === "everything") throw new Error("Choose the channel this belongs to.");
       const saved = await schedules.saveTask(id, channel, input);
       if (!id) await schedules.toggle(saved, true);
@@ -383,6 +412,7 @@ export default function plugin(bb: BbPluginApi) {
     if (waiter) waiter(lastAssistantText);
     else if (greeting.delete(thread.id)) void bb.sdk.threads.markRead({ threadId: thread.id }).then(changed, () => {});
     else store.touch(thread.id);
+    void library.collect(thread.id).catch((error) => bb.log.warn(`Could not look for new files: ${message(error)}`));
     changed();
   });
   bb.events.on("thread.failed", ({ thread }) => {

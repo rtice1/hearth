@@ -24,7 +24,7 @@ type LiveThreads = (threadIds: string[]) => Promise<Map<string, LiveThread>>;
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export const TASK_INSTRUCTIONS = `You are working on one task in the user's Channels workspace. Do all of the work here. Ask the user if you are blocked. When the work meets "Done when", call finish_task with a short summary, links to anything you made and the choices you made that the user may want to know about, then repeat that summary as your final message. Only the user marks a task done. Do not send, publish, merge, buy or delete anything without the user's approval.`;
+export const TASK_INSTRUCTIONS = `You are working on one task in the user's Channels workspace. Do all of the work here. Ask the user if you are blocked. When the work meets "Done when", call finish_task with a short summary, the paths of files you made for the user and the choices you made that the user may want to know about, then repeat that summary as your final message. Only the user marks a task done. Do not send, publish, merge, buy or delete anything without the user's approval.`;
 
 export function environmentFor({ projectId, machineId }: Pick<Settings, "projectId" | "machineId">) {
   if (projectId === PERSONAL_PROJECT)
@@ -183,7 +183,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     });
   }
 
-  async function finish(threadId: string, summary: string, decisions: string[]) {
+  async function finish(threadId: string, summary: string, decisions: string[], files: string[]) {
     const link = store.links.byThread(threadId);
     if (!link?.taskId) throw new Error("This chat is not working on a task.");
     const task = await getTask(link.taskId);
@@ -192,7 +192,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
       throw new Error(`The user already marked ${task.key} ${task.status}. Leave it that way.`);
     await mutate("updateTask", { taskId: task.id, status: "in_review", authorName: store.get(link.channelId)!.name });
     // Freeing the key lets the same request be made again later.
-    store.links.set(link.id, { summary, decisions: JSON.stringify(decisions), requestKey: `finished:${link.id}` });
+    store.links.set(link.id, { summary, decisions: JSON.stringify(decisions), files: JSON.stringify(files), requestKey: `finished:${link.id}` });
     await tracker("createComment", { taskId: task.id, body: summary, notify: false }, z.unknown()).catch((error) =>
       bb.log.warn(`Result of ${task.key} was saved but not added as a comment: ${message(error)}`),
     );
@@ -200,8 +200,8 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     return task.key;
   }
 
-  async function view(channelId: string | null): Promise<TaskView[]> {
-    const links = store.links.list(channelId);
+  async function view(channelId: string | null, also: string | null = null): Promise<TaskView[]> {
+    const links = store.links.list(channelId, also);
     const [live, tasks] = await Promise.all([
       liveThreads(links.flatMap((l) => l.threadId ?? [])),
       Promise.all(links.map((l) => (l.taskId ? getTask(l.taskId) : null))),
@@ -270,6 +270,25 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     changed();
   }
 
+  /** Says something in a task's own chat. False if it is busy. A change request also reopens a task that was done. */
+  async function say(id: string, text: string, change: boolean): Promise<boolean> {
+    const link = store.links.get(id);
+    const thread = link?.threadId ? (await liveThreads([link.threadId])).get(link.threadId) : undefined;
+    if (!link || !thread) throw new Error("The chat that made this is gone. Ask in the channel instead.");
+    const busy = thread.hasPendingInteraction || !["idle", "error"].includes(thread.status);
+    if (busy && !change) return false;
+    if (change) {
+      const task = link.taskId ? await getTask(link.taskId) : null;
+      if (task && ["done", "canceled", "in_review"].includes(task.status)) {
+        await mutate("updateTask", { taskId: task.id, status: "in_progress", authorName: "You" });
+        store.links.close(id, false);
+      }
+    }
+    await bb.sdk.threads.send({ threadId: thread.id, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
+    changed();
+    return true;
+  }
+
   /** Results go to the parent chat, so open tasks follow a channel to its new chat. */
   async function moveOrigin(from: string, to: string) {
     for (const link of store.links.openFrom(from)) {
@@ -300,5 +319,5 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     },
   });
 
-  return { create, finish, view, details, act, moveOrigin };
+  return { create, finish, view, details, act, say, moveOrigin };
 }

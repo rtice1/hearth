@@ -39,6 +39,8 @@ export function registerCommands(app: PluginAppBuilder) {
   add("previous", "Previous channel", "ArrowUp", step(-1));
   add("new", "New channel", "n", () => "new");
   add("toggle-tasks", "Switch between chat and tasks", "t", () => (page.open && page.onTasks ? current() : `tasks/${current()}`));
+  add("library", "Library", "l", () => "library");
+  add("search", "Search channels, chats, tasks and files", "f", () => "search");
   add("add-task", "Add a task", "a", () => {
     // On a wide screen the box is already beside the chat.
     const box = Array.from(document.querySelectorAll<HTMLElement>("[data-channels-add-task]")).find((el) => el.offsetParent);

@@ -92,3 +92,14 @@ Choices and findings that differ from PLAN.md.
 - Check-ins run hourly and mention a task once it has waited 4 hours, once per change.
 - No one-off schedules ("tomorrow at 9"): bb's cron repeats, so agents say it is not possible.
 - Agents need to know about the new tools, so `BRIEFING` is 4 and each chat offers "Start new chat".
+
+## Phase 8
+
+- The Library lists files that tasks made. Files stay where the agent wrote them; Channels keeps only the path, a title and the first 50,000 characters for search. If a file is deleted, its card stays until it is removed.
+- Collected when a task's chat goes quiet: documents, pages, images and tables that bb saw the agent write, and whatever it hands in with `finish_task`. In a channel tied to a project only handed-in files count, because there the source code is the work.
+- A file named by an agent must be in that task's own folder (its workspace or bb's folder for the chat). Otherwise an agent could put any file on this Mac in front of itself through search.
+- A change request goes to the chat that made the file and reopens its task. A scheduled refresh goes to the same chat but leaves the task closed. A new task would not know the file and might have to ask for access.
+- Search needs every word to match. Channels, tasks and files are searched by Channels, chats by bb. bb returns its 50 best chats, so with many chats outside Channels some can be missed.
+- `experimental_FilePreview` is bb's own file preview. Passing no renderer makes it draw every type itself. If a bb update removes it, the file shows in a plain sandboxed frame.
+- Small page previews run without scripts. The full preview does run them, in bb's sandbox.
+- `BRIEFING` is 5.

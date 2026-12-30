@@ -66,6 +66,8 @@ export const scheduleSchema = z.object({
   cron: z.string(),
   on: z.boolean(),
   nextRunAt: z.number().nullable(),
+  /** The library file it refreshes. Null for one that starts a task. */
+  itemId: z.string().nullable(),
   last: z.object({ at: z.number(), state: z.enum(["held", "started", "skipped", "failed"]), note: z.string().nullable() }).nullable(),
 });
 export type ScheduleView = z.infer<typeof scheduleSchema>;
@@ -77,6 +79,32 @@ export const taskDetailsSchema = z.object({
   files: z.array(z.object({ path: z.string(), changed: z.boolean() })),
 });
 export type TaskDetails = z.infer<typeof taskDetailsSchema>;
+
+export const itemSchema = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  channelId: z.string(),
+  hostId: z.string(),
+  path: z.string(),
+  title: z.string(),
+  type: z.enum(["document", "page", "image", "data", "other"]),
+  excerpt: z.string(),
+  pinned: z.boolean(),
+  updatedAt: z.number(),
+});
+export type ItemView = z.infer<typeof itemSchema>;
+
+export const hitSchema = z.object({
+  kind: z.enum(["channel", "chat", "task", "file"]),
+  title: z.string(),
+  note: z.string(),
+  channelId: z.string(),
+  /** Page inside Channels, or null for an old chat, which opens in bb. */
+  to: z.string().nullable(),
+  threadId: z.string().nullable(),
+  at: z.number().nullable(),
+});
+export type Hit = z.infer<typeof hitSchema>;
 
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 /** Everything Channels does without being asked. All of it starts off. */
@@ -119,7 +147,8 @@ export const rpcContract = defineRpcContract({
   },
   start_chat: { input: idInput, output: z.null() },
   refresh_chat: { input: idInput, output: z.null() },
-  tasks: { input: z.null(), output: z.object({ tasks: z.array(taskViewSchema) }) },
+  /** `also` is a task to include however long ago it was closed. */
+  tasks: { input: z.object({ also: z.string() }).nullable(), output: z.object({ tasks: z.array(taskViewSchema) }) },
   task_details: { input: idInput, output: taskDetailsSchema },
   // The channel's agent starts it, so it writes the title and what "done" means.
   add_task: { input: z.object({ channelId: z.string(), text: z.string().trim().min(1).max(20000) }), output: z.null() },
@@ -133,6 +162,7 @@ export const rpcContract = defineRpcContract({
       title: z.string().trim().min(1).max(120),
       instructions: z.string().trim().min(1).max(20000),
       cron: z.string().trim().min(1).max(100),
+      itemId: z.string().nullable(),
     }),
     output: z.null(),
   },
@@ -141,6 +171,13 @@ export const rpcContract = defineRpcContract({
   delete_schedule: { input: idInput, output: z.null() },
   /** Called by bb Automations when a run is due. */
   run_schedule: { input: z.object({ automationId: z.string(), runId: z.string().min(1).max(200) }), output: z.string() },
+  library: { input: z.null(), output: z.object({ items: z.array(itemSchema) }) },
+  update_item: { input: idInput.extend({ title: z.string().trim().min(1).max(200).nullable(), pinned: z.boolean().nullable() }), output: z.null() },
+  /** Takes it out of the list. The file stays. */
+  remove_item: { input: idInput, output: z.null() },
+  /** Sends a change request to the chat that made the file. */
+  ask_item: { input: idInput.extend({ text: z.string().trim().min(1).max(20000) }), output: z.null() },
+  search: { input: z.object({ query: z.string().max(200) }), output: z.object({ hits: z.array(hitSchema) }) },
   proactive: { input: z.null(), output: proactiveSchema },
   set_proactive: { input: proactiveSchema, output: z.null() },
   // Null turns channel summaries off.

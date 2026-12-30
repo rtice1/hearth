@@ -79,14 +79,35 @@ const MIGRATIONS = [
   `CREATE INDEX runs_by_schedule ON schedule_runs (schedule_id, at)`,
   `ALTER TABLE task_links ADD COLUMN nudged_at INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE task_links ADD COLUMN decisions TEXT NOT NULL DEFAULT '[]'`,
+  // Files the agents made. The files stay where they are; "text" is a copy of the start for search.
+  `CREATE TABLE library (
+    id TEXT PRIMARY KEY,
+    link_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL REFERENCES channels (id),
+    host_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    type TEXT NOT NULL,
+    text TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (host_id, path)
+  )`,
+  // Files an agent handed in, as a JSON list of paths.
+  `ALTER TABLE task_links ADD COLUMN files TEXT NOT NULL DEFAULT '[]'`,
+  // Set on a schedule that refreshes a file instead of starting a task.
+  `ALTER TABLE schedules ADD COLUMN item_id TEXT`,
 ];
 
 /** Raise this when instructions or tools change, so older chats offer a fresh start. */
-export const BRIEFING = 4;
+export const BRIEFING = 5;
 
 const LINK_COLUMNS = `id, request_key AS requestKey, channel_id AS channelId, origin_thread_id AS originThreadId,
   title, instructions, done_when AS doneWhen, task_id AS taskId, task_key AS taskKey, thread_id AS threadId,
-  ready, summary, decisions, last_error AS lastError, created_at AS createdAt, closed_at IS NOT NULL AS closed`;
+  ready, summary, decisions, files, last_error AS lastError, created_at AS createdAt, closed_at IS NOT NULL AS closed`;
 const LINK_FIELDS = {
   requestKey: "request_key",
   originThreadId: "origin_thread_id",
@@ -96,6 +117,7 @@ const LINK_FIELDS = {
   ready: "ready",
   summary: "summary",
   decisions: "decisions",
+  files: "files",
   lastError: "last_error",
 } as const;
 
@@ -114,6 +136,8 @@ export type TaskLink = {
   summary: string | null;
   /** JSON list of strings. */
   decisions: string;
+  /** JSON list of paths. */
+  files: string;
   lastError: string | null;
   createdAt: number;
   closed: boolean;
@@ -127,9 +151,27 @@ export type Schedule = {
   title: string;
   instructions: string;
   doneWhen: string;
+  /** The library file this refreshes, instead of starting a task. */
+  itemId: string | null;
 };
+export type LibraryItem = {
+  id: string;
+  linkId: string;
+  channelId: string;
+  hostId: string;
+  path: string;
+  title: string;
+  type: "document" | "page" | "image" | "data" | "other";
+  text: string;
+  hash: string;
+  pinned: number;
+  createdAt: number;
+  updatedAt: number;
+};
+const ITEM_COLUMNS = `id, link_id AS linkId, channel_id AS channelId, host_id AS hostId, path, title, type, text, hash,
+  pinned, created_at AS createdAt, updated_at AS updatedAt`;
 type Run = { at: number; state: "held" | "started" | "skipped" | "failed"; note: string | null };
-const SCHEDULE_COLUMNS = "id, kind, automation_id AS automationId, channel_id AS channelId, title, instructions, done_when AS doneWhen";
+const SCHEDULE_COLUMNS = "id, kind, automation_id AS automationId, channel_id AS channelId, title, instructions, done_when AS doneWhen, item_id AS itemId";
 
 const COLUMNS = `id, kind, name, purpose, color, icon, provider_id AS providerId, model,
   reasoning_level AS reasoningLevel, permission_mode AS permissionMode,
@@ -197,12 +239,13 @@ export function openStore(storage: BbPluginApi["storage"]) {
     unready: () => linksWhere("WHERE ready = 0"),
     openFrom: (threadId: string) => linksWhere("WHERE origin_thread_id = ? AND closed_at IS NULL", threadId),
     /** Every open task, and the 20 closed most recently. */
-    list: (channelId: string | null) =>
+    list: (channelId: string | null, also: string | null = null) =>
       linksWhere(
-        `WHERE coalesce(channel_id = ?, 1) AND (closed_at IS NULL OR id IN
+        `WHERE coalesce(channel_id = ?, 1) AND (closed_at IS NULL OR id = ? OR id IN
          (SELECT id FROM task_links WHERE closed_at IS NOT NULL ORDER BY closed_at DESC LIMIT 20))
          ORDER BY created_at DESC`,
         channelId,
+        also,
       ),
     create: (link: Pick<TaskLink, "id" | "requestKey" | "channelId" | "originThreadId" | "title" | "instructions" | "doneWhen">) =>
       db
@@ -234,11 +277,11 @@ export function openStore(storage: BbPluginApi["storage"]) {
     create: (s: Schedule) =>
       db
         .prepare(
-          `INSERT INTO schedules (id, kind, automation_id, channel_id, title, instructions, done_when, created_at)
-           VALUES (@id, @kind, @automationId, @channelId, @title, @instructions, @doneWhen, @createdAt)`,
+          `INSERT INTO schedules (id, kind, automation_id, channel_id, title, instructions, done_when, item_id, created_at)
+           VALUES (@id, @kind, @automationId, @channelId, @title, @instructions, @doneWhen, @itemId, @createdAt)`,
         )
         .run({ ...s, createdAt: Date.now() }),
-    update: (id: string, s: Omit<Schedule, "id" | "kind" | "automationId">) =>
+    update: (id: string, s: Omit<Schedule, "id" | "kind" | "automationId" | "itemId">) =>
       db
         .prepare("UPDATE schedules SET channel_id = @channelId, title = @title, instructions = @instructions, done_when = @doneWhen WHERE id = @id")
         .run({ channelId: s.channelId, title: s.title, instructions: s.instructions, doneWhen: s.doneWhen, id }),
@@ -272,9 +315,52 @@ export function openStore(storage: BbPluginApi["storage"]) {
     }),
   };
 
+  const itemsWhere = (rest: string, ...values: string[]) =>
+    db.prepare<string[], LibraryItem>(`SELECT ${ITEM_COLUMNS} FROM library ${rest}`).all(...values);
+  /** SQL that is true when every word is somewhere in the columns. */
+  const matching = (columns: string[], words: string[]) => ({
+    where: words.map(() => `(${columns.map((c) => `coalesce(${c}, '')`).join(" || ' ' || ")}) LIKE ? ESCAPE '\\'`).join(" AND "),
+    values: words.map((word) => `%${word.replace(/[\\%_]/g, "\\$&")}%`),
+  });
+  const library = {
+    list: () => itemsWhere("WHERE hidden = 0 ORDER BY pinned DESC, updated_at DESC"),
+    get: (id: string) => itemsWhere("WHERE id = ?", id)[0],
+    ofTask: (linkId: string) => itemsWhere("WHERE link_id = ?", linkId),
+    at: (hostId: string, path: string) => itemsWhere("WHERE host_id = ? AND path = ?", hostId, path)[0],
+    create: (item: Omit<LibraryItem, "id" | "pinned">) =>
+      db
+        .prepare(
+          `INSERT INTO library (id, link_id, channel_id, host_id, path, title, type, text, hash, created_at, updated_at)
+           VALUES (@id, @linkId, @channelId, @hostId, @path, @title, @type, @text, @hash, @createdAt, @updatedAt)`,
+        )
+        .run({ ...item, id: randomUUID() }),
+    /** New contents, and the task that wrote them, which is the one to ask for changes. */
+    refresh: (id: string, item: Pick<LibraryItem, "linkId" | "channelId" | "text" | "hash" | "updatedAt">) =>
+      db
+        .prepare("UPDATE library SET link_id = @linkId, channel_id = @channelId, text = @text, hash = @hash, updated_at = @updatedAt WHERE id = @id")
+        .run({ ...item, id }),
+    rename: (id: string, title: string) => db.prepare("UPDATE library SET title = ? WHERE id = ?").run(title, id),
+    pin: (id: string, pinned: boolean) => db.prepare("UPDATE library SET pinned = ? WHERE id = ?").run(pinned ? 1 : 0, id),
+    /** Hidden, not deleted, so the next run does not add it again. */
+    hide: (id: string) => db.prepare("UPDATE library SET hidden = 1 WHERE id = ?").run(id),
+    search(words: string[]) {
+      const { where, values } = matching(["title", "path", "text"], words);
+      return itemsWhere(`WHERE hidden = 0 AND ${where} ORDER BY updated_at DESC LIMIT 20`, ...values);
+    },
+  };
+
   return {
     links,
+    library,
     schedules,
+    searchTasks(words: string[]) {
+      const { where, values } = matching(["title", "task_key", "summary", "instructions"], words);
+      return linksWhere(`WHERE ${where} ORDER BY created_at DESC LIMIT 20`, ...values);
+    },
+    allLinks: () => linksWhere("WHERE thread_id IS NOT NULL ORDER BY created_at"),
+    /** The channel a chat belongs to, now or in the past. */
+    channelOfChat: (threadId: string) =>
+      db.prepare<[string], string>("SELECT channel_id FROM channel_threads WHERE thread_id = ?").pluck().get(threadId),
     tasksProject: (id: string) =>
       db.prepare<[string], string | null>("SELECT tasks_project_id FROM channels WHERE id = ?").pluck().get(id) ?? null,
     setTasksProject: (id: string, projectId: string) =>

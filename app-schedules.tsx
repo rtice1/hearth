@@ -172,11 +172,14 @@ const Field = ({ label, children }: { label: string; children: ReactNode }) => (
   </div>
 );
 
-function ScheduleForm({ schedule, channels, onDone }: { schedule: ScheduleView | null; channels: ChannelView[]; onDone: () => void }) {
+/** What a new schedule starts from. */
+export type Draft = Pick<ScheduleView, "title" | "instructions" | "itemId">;
+
+export function ScheduleForm({ schedule, draft, channels, onDone }: { schedule: ScheduleView | null; draft?: Draft; channels: ChannelView[]; onDone: () => void }) {
   const rpc = useRpc<typeof rpcContract>();
   const [channelId, setChannelId] = useState(schedule?.channelId ?? (channels.length === 1 ? channels[0]!.id : ""));
-  const [title, setTitle] = useState(schedule?.title ?? "");
-  const [instructions, setInstructions] = useState(schedule?.instructions ?? "");
+  const [title, setTitle] = useState((schedule ?? draft)?.title ?? "");
+  const [instructions, setInstructions] = useState((schedule ?? draft)?.instructions ?? "");
   // An unusual rhythm from an agent is kept as it is unless another is picked.
   const parts = schedule ? parseCron(schedule.cron) : { time: "08:00", repeat: "1-5" };
   const [repeat, setRepeat] = useState(parts?.repeat ?? "custom");
@@ -194,6 +197,7 @@ function ScheduleForm({ schedule, channels, onDone }: { schedule: ScheduleView |
         title,
         instructions,
         cron: repeat === "custom" ? schedule!.cron : `${minute} ${hour} * * ${repeat}`,
+        itemId: (schedule ?? draft)?.itemId ?? null,
       });
       onDone();
     } catch (cause) {
