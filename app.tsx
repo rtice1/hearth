@@ -20,12 +20,13 @@ import { SettingsRowList, SettingsSection, SettingsWithControl } from "@/compone
 import { Textarea } from "@/components/ui/textarea";
 import { ChannelsSidebar, groupsOf, inOrder, isBlocked, NEW, PANEL, useChannels } from "./app-sidebar";
 import { cn } from "@/lib/utils";
+import { ProactiveSettings } from "./app-schedules";
 import { TaskList, TaskPage, useTasks } from "./app-tasks";
 import { ChatView } from "./chat-view";
 import { page, registerCommands } from "./commands";
 import type { ChannelView, rpcContract, Settings } from "./contract";
 import { CHANNEL_ICONS } from "./icons";
-import { Bar, Beam, ChannelIcon, Count, GLASS, IconButton, messageOf, NameForm, PickerRow, Problem, Row, SectionLabel, tint, TOUCH, type Choice } from "./ui";
+import { Bar, Beam, ChannelIcon, Count, GLASS, IconButton, messageOf, NameForm, PickerRow, Problem, Row, Rows, SectionLabel, tint, TOUCH, type Choice } from "./ui";
 
 const PERMISSIONS = {
   "accept-edits": "Accept edits, ask for the rest",
@@ -98,16 +99,6 @@ function Chat({ channel, openSettings }: { channel: ChannelView; openSettings: (
 
 type Provider = { id: string; name: string; permissionModes: Settings["permissionMode"][] };
 type Model = Choice & { levels: Choice[]; defaultLevel: string; isDefault: boolean };
-
-const Rows = ({ children }: { children: ReactNode }) => (
-  <SettingsRowList>
-    {Children.toArray(children).map((child, i) => (
-      <div key={i} className="py-3 first:pt-0 last:pb-0">
-        {child}
-      </div>
-    ))}
-  </SettingsRowList>
-);
 
 /** Saved at once, because it is about every channel and not this chat. */
 function SummarySettings({ providers }: { providers: Provider[] }) {
@@ -455,6 +446,7 @@ function SettingsForm({ channel, defaults, group, onSaved, refetch }: {
           )}
         </form>
 
+        {isEverything && <ProactiveSettings />}
         {isEverything && <SummarySettings providers={options.providers} />}
 
         {channel && channel.pastChats.length > 0 && (
