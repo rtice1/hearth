@@ -54,3 +54,8 @@ Choices and findings that differ from PLAN.md.
 - Tim approved `experimental_Icon` (bb's icons) and `experimental_useBadge` (the count on Channels in bb's navigation). A bb update could break either.
 - `test/routing.mjs` runs the requests in `test/routing.json` against a throwaway bb. The first draft of 20 got 20 right on Muse Glimmer (Pi). Tim has not reviewed the requests yet.
 - For now everything runs on this Mac, so Phase 5 (Mac Mini) waits. Only Claude and Pi are offered as agents, set in `agents.ts`.
+- The layout follows Claude Duet: a tree of channels on the left, the chat in the middle, tasks on the right. Colors, icons, controls and the chat itself stay bb's.
+- Tim approved `experimental_sidebar`: on the Channels page our tree replaces bb's sidebar. On a phone it opens as bb's drawer. A bb update could break it.
+- Opening Channels lands in Everything. Tasks have their own pages, `tasks` and `tasks/<channel id>`, because a phone has no room for the right-hand panel.
+- Channels have an icon, picked in Settings or by an agent. `BRIEFING` was not raised for this, so existing chats are not asked to restart.
+- bb's chat sits inside our page, so our plain classes can override its conditional ones. This once shrank its phone buttons and hid message times. `bb-classes.txt` lists bb's conditional classes so the build includes them and bb's win. After a bb upgrade run `node scripts/bb-classes.mjs` and rebuild.
