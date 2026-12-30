@@ -13,11 +13,13 @@ const channel = {
 const everything = { ...channel, id: "everything", kind: "everything", name: "Everything", purpose: "", status: "idle", summary: null };
 const task = {
   id: "k1", key: "TRAVEL-1", title: "Compare trains", channelId: "c1", state: "review",
-  summary: "Done", error: null, threadId: "thr_9", updatedAt: 1,
+  summary: "Done", error: null, threadId: "thr_9", code: false, updatedAt: 1,
 };
 const packing = { ...channel, id: "c2", name: "Packing", status: "unread", group: "Trips" };
 const plan = { id: "s1", channelId: "c1", title: "Check fares", instructions: "Look", cron: "30 8 * * 1-5", on: true, nextRunAt: Date.now() + 1000, last: null, itemId: null };
 const item = { id: "f1", taskId: "k1", channelId: "c1", hostId: "h1", path: "/work/my plan.md", title: "Rail plan", type: "document", excerpt: "By train", pinned: false, updatedAt: 1 };
+const finding = (title: string, priority: string) => ({ id: title, title, priority, detail: "Why", file: "a.ts", line: 1, sent: false });
+let coding = false;
 const actions: unknown[] = [];
 const render = (subPath: string, save?: (input: any) => unknown, component = app.navPanels[0]!.component) =>
   renderSlot({ ...app.navPanels[0]!, component }, { subPath }, {
@@ -39,7 +41,15 @@ const render = (subPath: string, save?: (input: any) => unknown, component = app
       set_schedule: (input: unknown) => (actions.push(input), null),
       save_schedule: (input: unknown) => (actions.push(input), null),
       task_details: () => ({ now: null, decisions: ["Skipped buses"], files: [{ path: "a.md", changed: true }] }),
-      tasks: () => ({ tasks: [task, { ...task, id: "k2", title: "Book hotel", state: "working" }, { ...task, id: "k3", title: "Quit early", state: "stopped" }] }),
+      tasks: () => ({ tasks: [task, { ...task, id: "k2", title: "Book hotel", state: "working" }, { ...task, id: "k3", title: "Quit early", state: "stopped" }, ...(coding ? [{ ...task, id: "k4", title: "Fix add", code: true }] : [])] }),
+      code: () => ({
+        branch: "bb/fix", base: "main", problem: null, pullNote: null, autofix: { on: false, tries: 0, max: 3, note: null },
+        files: [{ path: "a.ts", previousPath: null, kind: "modified", additions: 2, deletions: 1, patch: null }],
+        pull: { number: 7, title: "Fix add", state: "open", url: "https://github.com/me/app/pull/7", checks: { state: "failing", total: 2, passed: 1, failed: 1 }, review: "none", mergeability: "mergeable" },
+        review: { id: "r1", state: "done", threadId: null, findings: [finding("Big", "high"), finding("Small", "low")] },
+      }),
+      fix_findings: (input: unknown) => (actions.push(input), null),
+      set_autofix: (input: unknown) => (actions.push(input), null),
       archive: (input: unknown) => (actions.push(input), null),
       add_task: (input: unknown) => (actions.push(input), null),
       task_action: (input: unknown) => (actions.push(input), null),
@@ -269,4 +279,21 @@ test("a file can be pinned and changed from its page", async () => {
   await page.findByText(/^Asked/);
   expect(actions.at(-1)).toEqual({ id: "f1", text: "Shorter" });
   page.lifecycle.unmount();
+});
+
+test("a coding task shows its pull request, and only ticked findings are fixed", async () => {
+  coding = true;
+  localStorage.setItem("channels:tasks-open", "no");
+  const page = render("task/k4");
+  fireEvent.click(await page.findByRole("button", { name: "Changes" }));
+  await page.findByText("1 of 2 checks failed.");
+  // A failing pull request cannot be merged from here.
+  expect((page.getByRole("button", { name: "Merge" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(page.getByRole("button", { name: "Fix 1 selected" }));
+  await waitFor(() => expect(actions.at(-1)).toEqual({ id: "k4", findings: ["Big"] }));
+  fireEvent.click(page.getByRole("switch", { name: "Auto-fix" }));
+  await waitFor(() => expect(actions.at(-1)).toEqual({ id: "k4", on: true }));
+  page.lifecycle.unmount();
+  localStorage.removeItem("channels:tasks-open");
+  coding = false;
 });

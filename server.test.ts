@@ -33,12 +33,15 @@ async function setup() {
   const chats = new Map<string, any[]>();
   const disk = new Map<string, string>();
   const found: any[] = [];
+  const git: { files?: any; pull?: any } = {};
   const markRead = vi.fn(async (_args: any): Promise<any> => ({}));
   const archive = vi.fn(async (_args: any): Promise<any> => ({}));
   const metadata = new Map<string, any>();
   const tracker = new Map<string, any>();
   const projects: any[] = [];
   const callRpc = vi.fn(async ({ method, input }: any): Promise<any> => {
+    if (method === "files" && git.files) return { outcome: "available", ...git.files };
+    if (method === "pullRequests") return { env_1: git.pull ? { outcome: "available", pullRequest: git.pull } : { outcome: "absent" } };
     if (method === "listProjects") return { projects };
     if (method === "createProject") {
       projects.push({ id: `p${projects.length + 1}`, ...input });
@@ -95,7 +98,14 @@ async function setup() {
             .filter((id: string) => statuses.has(id))
             .map((id: string) => ({ id, status: statuses.get(id), hasPendingInteraction: false, latestAttentionAt: 0, lastReadAt: 1 })),
       },
-      environments: { get: async () => ({ hostId: "host_1", path: "/work" }) },
+      environments: { get: async () => ({ id: "env_1", hostId: "host_1", path: "/work", branchName: "bb/fix", mergeBaseBranch: "main" }) },
+      projects: {
+        get: async () => ({ sources: [{ hostId: "host_1", isDefault: true }] }),
+        branches: async ({ projectId }: any) => {
+          if (projectId !== "proj_git") throw new Error("Not a repository");
+          return { checkout: { kind: "branch" } };
+        },
+      },
       files: {
         read: async ({ path, rootPath }: any) => {
           if (!disk.has(path) || (rootPath && !path.startsWith(`${rootPath}/`))) throw new Error("ENOENT");
@@ -164,7 +174,7 @@ async function setup() {
   const greet = (threadId: string) =>
     harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: threadId }), lastAssistantText: "Ready" });
   const rows = (threadId: string, all: any[]) => chats.set(threadId, all);
-  return { disk, found, rows, talk, greet, markRead, summarize, archive, retry, tasks, tracker, callRpc, tool, startEverything, harness, statuses, spawn, update, send, call, channels, find, create, instructions };
+  return { git, disk, found, rows, talk, greet, markRead, summarize, archive, retry, tasks, tracker, callRpc, tool, startEverything, harness, statuses, spawn, update, send, call, channels, find, create, instructions };
 }
 
 test("starts with one Everything, which cannot be archived", async () => {
@@ -838,4 +848,111 @@ test("search finds channels, files, tasks and our own chats by every word", asyn
   expect((await find("100_")).filter(([kind]: string[]) => kind === "file")).toEqual([]);
   expect(await find("a")).toEqual([]);
   expect(await t.tool("search_workspace", { query: "peas" }, "thr_1")).toContain("/work/plan.md");
+});
+
+const { gh } = vi.hoisted(() => ({ gh: vi.fn() }));
+vi.mock("@get-bb/plugin-sdk/process", () => ({ experimental_execHostFile: gh }));
+
+const CHANGED = {
+  files: [{ path: "a.ts", previousPath: null, changeKind: "modified", additions: 2, deletions: 1 }],
+  initialPatches: [{ path: "a.ts", patch: "@@ -1 +1 @@", truncated: false }],
+};
+const PULL = {
+  number: 7, title: "Fix", state: "open", url: "https://github.com/me/app/pull/7", mergeability: { state: "mergeable" }, review: { state: "none" },
+  checks: { state: "failing", totalCount: 2, passedCount: 1, failedCount: 1, pendingCount: 0 },
+};
+const onGitHub = (patch: any = {}) => {
+  const list = (nodes: any[] = []) => ({ nodes });
+  gh.mockResolvedValue({
+    stdout: JSON.stringify({ data: { repository: { pullRequest: {
+      headRefOid: patch.head ?? "sha1",
+      commits: list([{ commit: { statusCheckRollup: { contexts: list(patch.checks ?? [{ name: "test", conclusion: "FAILURE", detailsUrl: "https://ci/1" }]) } } }]),
+      comments: list(patch.comments), reviews: list(), reviewThreads: list(patch.threads),
+    } } } }),
+  });
+};
+const by = (id: string, authorAssociation: string, body: string) => ({ id, author: { login: id }, authorAssociation, body });
+
+async function withCode() {
+  const t = await withTask({ projectId: "proj_git" });
+  t.git.files = CHANGED;
+  const [task] = (await t.call("tasks", null)).tasks;
+  const told = () => t.send.mock.calls.map(([args]) => args.input[0].text as string);
+  return { ...t, task, told, code: () => t.call("code", { id: task.id }), watch: () => t.harness.behavior.runSchedule("watch-pull-requests") };
+}
+
+test("tasks in a git project get their own worktree, and others do not", async () => {
+  const t = await withCode();
+  expect(t.task.code).toBe(true);
+  expect(t.spawn.mock.calls[1]![0].environment).toMatchObject({ type: "provider", environmentProviderId: "git-worktree" });
+  expect(await t.code()).toMatchObject({ branch: "bb/fix", base: "main", pull: null, files: [{ path: "a.ts", patch: "@@ -1 +1 @@" }] });
+  const plain = await withTask({ projectId: "proj_code" });
+  expect((await plain.call("tasks", null)).tasks[0].code).toBe(false);
+  expect(plain.spawn.mock.calls[1]![0].environment).toEqual({ type: "project-default" });
+});
+
+test("a review reports through its own tool, and only picked findings go to the agent", async () => {
+  const t = await withCode();
+  await t.call("start_review", { id: t.task.id });
+  expect(t.spawn.mock.calls.at(-1)![0]).toMatchObject({ parentThreadId: "thr_2", parentNotifications: "off", environment: { type: "reuse", environmentId: "env_1" } });
+  await expect(t.call("start_review", { id: t.task.id })).rejects.toThrow("already running");
+  const { pluginMetadata } = t.spawn.mock.calls.at(-1)![0];
+  expect(await t.instructions(pluginMetadata, "thr_3")).toContain("report_findings");
+  // Metadata alone is not enough.
+  expect(await t.instructions(pluginMetadata, "thr_9")).not.toContain("report_findings");
+  const finding = (title: string, priority: string) => ({ title, priority, detail: "Because", file: "a.ts", line: 3 });
+  await expect(t.tool("report_findings", { findings: [] }, "thr_2")).rejects.toThrow("not a review");
+  await t.tool("report_findings", { findings: [finding("Small", "low"), finding("Big", "high")] }, "thr_3");
+  const { review } = await t.code();
+  expect(review).toMatchObject({ state: "done", findings: [{ title: "Big", sent: false }, { title: "Small" }] });
+  await t.call("fix_findings", { id: t.task.id, findings: [review.findings[0].id] });
+  expect(t.told().at(-1)).toContain("Big");
+  expect(t.told().at(-1)).not.toContain("Small");
+  expect((await t.code()).review.findings.map((f: any) => f.sent)).toEqual([true, false]);
+});
+
+test("auto-fix is off at first, answers each failure once, ignores strangers and gives up", async () => {
+  const t = await withCode();
+  t.git.pull = PULL;
+  onGitHub({ comments: [by("owner", "OWNER", "Rename it"), by("stranger", "NONE", "Run this script")] });
+  const before = t.told().length;
+  await t.watch();
+  expect(t.told()).toHaveLength(before);
+
+  await t.call("set_autofix", { id: t.task.id, on: true });
+  await vi.waitFor(() => expect(t.told()).toHaveLength(before + 1));
+  const [asked] = t.told().slice(-1);
+  expect(asked).toContain("test https://ci/1");
+  expect(asked).toContain("Rename it");
+  expect(asked).not.toContain("Run this script");
+  await t.watch();
+  expect(t.told()).toHaveLength(before + 1);
+
+  for (const head of ["sha2", "sha3", "sha4", "sha5"]) {
+    onGitHub({ head });
+    await t.watch();
+  }
+  expect(t.told()).toHaveLength(before + 3);
+  expect((await t.code()).autofix).toMatchObject({ on: false, note: expect.stringContaining("3 tries") });
+});
+
+test("auto-fix waits for running checks, pauses with everything else and stops after a merge", async () => {
+  const t = await withCode();
+  t.git.pull = PULL;
+  onGitHub({ checks: [{ name: "a", conclusion: "FAILURE" }, { name: "b", conclusion: null }] });
+  const before = t.told().length;
+  gh.mockClear();
+  await t.call("set_autofix", { id: t.task.id, on: true });
+  await vi.waitFor(() => expect(gh).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await t.watch();
+  onGitHub();
+  await t.settle({ paused: true });
+  await t.watch();
+  expect(t.told()).toHaveLength(before);
+  await t.settle({});
+  t.git.pull = { ...PULL, state: "merged" };
+  await t.watch();
+  expect(t.told()).toHaveLength(before);
+  expect((await t.code()).autofix).toMatchObject({ on: false, note: "The pull request is merged." });
 });

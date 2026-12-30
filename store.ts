@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { PERSONAL_PROJECT, type Channel, type Settings } from "./contract";
+import { PERSONAL_PROJECT, type Channel, type Finding, type Settings } from "./contract";
 
 // Append-only: bb rejects edits to statements that have already run.
 const MIGRATIONS = [
@@ -100,6 +100,19 @@ const MIGRATIONS = [
   `ALTER TABLE task_links ADD COLUMN files TEXT NOT NULL DEFAULT '[]'`,
   // Set on a schedule that refreshes a file instead of starting a task.
   `ALTER TABLE schedules ADD COLUMN item_id TEXT`,
+  `ALTER TABLE task_links ADD COLUMN worktree INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE task_links ADD COLUMN autofix INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE task_links ADD COLUMN fix_tries INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE task_links ADD COLUMN fix_seen TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE task_links ADD COLUMN fix_note TEXT`,
+  `CREATE TABLE reviews (
+    id TEXT PRIMARY KEY,
+    link_id TEXT NOT NULL,
+    thread_id TEXT UNIQUE,
+    state TEXT NOT NULL CHECK (state IN ('running', 'done')),
+    findings TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL
+  )`,
 ];
 
 /** Raise this when instructions or tools change, so older chats offer a fresh start. */
@@ -107,7 +120,7 @@ export const BRIEFING = 5;
 
 const LINK_COLUMNS = `id, request_key AS requestKey, channel_id AS channelId, origin_thread_id AS originThreadId,
   title, instructions, done_when AS doneWhen, task_id AS taskId, task_key AS taskKey, thread_id AS threadId,
-  ready, summary, decisions, files, last_error AS lastError, created_at AS createdAt, closed_at IS NOT NULL AS closed`;
+  ready, summary, decisions, files, worktree, autofix, fix_tries AS fixTries, fix_seen AS fixSeen, fix_note AS fixNote, last_error AS lastError, created_at AS createdAt, closed_at IS NOT NULL AS closed`;
 const LINK_FIELDS = {
   requestKey: "request_key",
   originThreadId: "origin_thread_id",
@@ -118,6 +131,11 @@ const LINK_FIELDS = {
   summary: "summary",
   decisions: "decisions",
   files: "files",
+  worktree: "worktree",
+  autofix: "autofix",
+  fixTries: "fix_tries",
+  fixSeen: "fix_seen",
+  fixNote: "fix_note",
   lastError: "last_error",
 } as const;
 
@@ -138,6 +156,13 @@ export type TaskLink = {
   decisions: string;
   /** JSON list of paths. */
   files: string;
+  /** 1 when it works in its own copy of a git project. */
+  worktree: number;
+  autofix: number;
+  fixTries: number;
+  /** JSON list of what auto-fix already answered. */
+  fixSeen: string;
+  fixNote: string | null;
   lastError: string | null;
   createdAt: number;
   closed: boolean;
@@ -236,6 +261,7 @@ export function openStore(storage: BbPluginApi["storage"]) {
     byKey: (key: string) => linksWhere("WHERE request_key = ?", key)[0],
     byTask: (taskId: string) => linksWhere("WHERE task_id = ?", taskId)[0],
     byThread: (threadId: string) => linksWhere("WHERE thread_id = ?", threadId)[0],
+    autofixing: () => linksWhere("WHERE autofix = 1 AND worktree = 1 AND thread_id IS NOT NULL AND closed_at IS NULL"),
     unready: () => linksWhere("WHERE ready = 0"),
     openFrom: (threadId: string) => linksWhere("WHERE origin_thread_id = ? AND closed_at IS NULL", threadId),
     /** Every open task, and the 20 closed most recently. */
@@ -349,8 +375,30 @@ export function openStore(storage: BbPluginApi["storage"]) {
     },
   };
 
+  type Review = { id: string; linkId: string; threadId: string | null; state: "running" | "done"; findings: Finding[]; createdAt: number };
+  const reviewWhere = (rest: string, value: string): Review | undefined => {
+    const row = db
+      .prepare<[string], Omit<Review, "findings"> & { findings: string }>(
+        `SELECT id, link_id AS linkId, thread_id AS threadId, state, findings, created_at AS createdAt FROM reviews ${rest}`,
+      )
+      .get(value);
+    return row && { ...row, findings: JSON.parse(row.findings) as Finding[] };
+  };
+  const reviews = {
+    get: (id: string) => reviewWhere("WHERE id = ?", id),
+    byThread: (threadId: string) => reviewWhere("WHERE thread_id = ?", threadId),
+    latest: (linkId: string) => reviewWhere("WHERE link_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", linkId),
+    create: (id: string, linkId: string) =>
+      db.prepare("INSERT INTO reviews (id, link_id, state, created_at) VALUES (?, ?, 'running', ?)").run(id, linkId, Date.now()),
+    started: (id: string, threadId: string) => db.prepare("UPDATE reviews SET thread_id = ? WHERE id = ?").run(threadId, id),
+    report: (id: string, findings: Finding[]) =>
+      db.prepare("UPDATE reviews SET state = 'done', findings = ? WHERE id = ?").run(JSON.stringify(findings), id),
+    remove: (id: string) => db.prepare("DELETE FROM reviews WHERE id = ?").run(id),
+  };
+
   return {
     links,
+    reviews,
     library,
     schedules,
     searchTasks(words: string[]) {

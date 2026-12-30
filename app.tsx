@@ -21,6 +21,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ChannelsSidebar, groupsOf, inOrder, isBlocked, NEW, PANEL, useChannels } from "./app-sidebar";
 import { cn } from "@/lib/utils";
 import { ProactiveSettings } from "./app-schedules";
+import { Changes } from "./app-code";
 import { ItemPage, LibraryPage, useLibrary } from "./app-library";
 import { TaskList, TaskPage, useTasks } from "./app-tasks";
 import { ChatView } from "./chat-view";
@@ -625,8 +626,8 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   );
   const toggle = (
     <IconButton
-      icon="ListTodo"
-      label={showTasks ? "Hide tasks" : "Show tasks"}
+      icon={task?.code ? "Code" : "ListTodo"}
+      label={`${showTasks ? "Hide" : "Show"} ${task?.code ? "changes" : "tasks"}`}
       className={cn("hidden @4xl:inline-flex", GLASS)}
       onClick={() => {
         localStorage.setItem(TASKS_OPEN, showTasks ? "no" : "yes");
@@ -640,7 +641,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
         <section aria-label={title} className="group/page relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
           {!settings && <Beam active={working} />}
           {task ? (
-            <TaskPage key={task.id} task={task} onBack={() => back(`tasks/${task.channelId}`)} extra={toggle} refetch={tasks.refetch} />
+            <TaskPage key={task.id} task={task} onBack={() => back(`tasks/${task.channelId}`)} extra={toggle} beside={showTasks} refetch={tasks.refetch} />
           ) : item ? (
             <ItemPage key={item.id} item={item} channel={channel} open={open} onBack={() => back(`library/${item.channelId}`)} />
           ) : (
@@ -705,8 +706,8 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
           )}
         </section>
         {(chatting || task) && showTasks && (
-          <aside aria-label="Tasks" className="hidden w-80 shrink-0 flex-col border-l border-border-seam @4xl:flex">
-            {list(task ? "h-14" : "h-12")}
+          <aside aria-label={task?.code ? "Changes" : "Tasks"} className={cn("hidden shrink-0 flex-col border-l border-border-seam @4xl:flex", task?.code ? "w-[46%] max-w-2xl" : "w-80")}>
+            {task?.code ? <Changes task={task} /> : list(task ? "h-14" : "h-12")}
           </aside>
         )}
       </div>

@@ -20,11 +20,13 @@ const mutation = z.object({
 });
 
 export type LiveThread = { id: string; status: string; hasPendingInteraction: boolean };
-type LiveThreads = (threadIds: string[]) => Promise<Map<string, LiveThread>>;
+export type LiveThreads = (threadIds: string[]) => Promise<Map<string, LiveThread>>;
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export const TASK_INSTRUCTIONS = `You are working on one task in the user's Channels workspace. Do all of the work here. Ask the user if you are blocked. When the work meets "Done when", call finish_task with a short summary, the paths of files you made for the user and the choices you made that the user may want to know about, then repeat that summary as your final message. Only the user marks a task done. Do not send, publish, merge, buy or delete anything without the user's approval.`;
+
+export const CODE_INSTRUCTIONS = `You are in your own copy of the project, a git worktree on its own branch. Commit your work on that branch before you call finish_task. Do not push, or open or merge a pull request, until the user asks for it. The user reads your changes beside this chat.`;
 
 export function environmentFor({ projectId, machineId }: Pick<Settings, "projectId" | "machineId">) {
   if (projectId === PERSONAL_PROJECT)
@@ -33,6 +35,13 @@ export function environmentFor({ projectId, machineId }: Pick<Settings, "project
     return { type: "host" as const, hostId: machineId, workspace: { type: "unmanaged" as const, path: null } };
   return { type: "project-default" as const };
 }
+
+const worktreeFor = ({ machineId }: Pick<Settings, "machineId">) => ({
+  type: "provider" as const,
+  environmentProviderId: "git-worktree",
+  inputs: { branch: { kind: "default" }, folders: [] },
+  ...(machineId ? { machine: { type: "existing" as const, hostId: machineId } } : {}),
+});
 
 export function taskState(
   link: Pick<TaskLink, "taskId" | "threadId">,
@@ -88,6 +97,18 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     return created.project.id;
   }
 
+  /** Git projects give every task its own copy, so tasks cannot trip over each other. */
+  async function isGitProject({ projectId, machineId }: Channel): Promise<boolean> {
+    if (projectId === PERSONAL_PROJECT) return false;
+    const project = await bb.sdk.projects.get({ projectId });
+    const hostId = machineId ?? (project.sources.find((source) => source.isDefault) ?? project.sources[0])?.hostId;
+    if (!hostId) return false;
+    const found = await bb.sdk.projects.branches({ projectId, hostId }).catch((error) => {
+      bb.log.debug(`${projectId} is not a git project: ${message(error)}`);
+    });
+    return found?.checkout.kind === "branch" || found?.checkout.kind === "detached";
+  }
+
   /** A task made just before a crash, whose id was never saved. */
   async function unsavedTask(link: TaskLink, projectId: string) {
     const { tasks } = await tracker(
@@ -135,6 +156,8 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
       }
 
       if (!link.threadId) {
+        const worktree = await isGitProject(channel);
+        store.links.set(id, { worktree: worktree ? 1 : 0 });
         const threadId =
           (retrying ? await unsavedThread(link) : undefined) ??
           (
@@ -144,7 +167,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
               model,
               reasoningLevel,
               permissionMode,
-              environment: environmentFor(channel),
+              environment: worktree ? worktreeFor(channel) : environmentFor(channel),
               parentThreadId: link.originThreadId,
               title: `${link.taskKey}: ${link.title}`,
               pluginMetadata: { role: "task", channelId: channel.id, taskLinkId: id },
@@ -219,6 +242,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
         summary: link.summary,
         error: link.lastError,
         threadId: live.has(link.threadId ?? "") ? link.threadId : null,
+        code: link.worktree === 1,
         updatedAt: tasks[i] ? Date.parse(tasks[i].updatedAt) : link.createdAt,
       };
     });

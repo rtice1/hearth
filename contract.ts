@@ -54,6 +54,8 @@ export const taskViewSchema = z.object({
   summary: z.string().nullable(),
   error: z.string().nullable(),
   threadId: z.string().nullable(),
+  /** It works in its own copy of a git project, so it has changes to show. */
+  code: z.boolean(),
   updatedAt: z.number(),
 });
 export type TaskView = z.infer<typeof taskViewSchema>;
@@ -79,6 +81,54 @@ export const taskDetailsSchema = z.object({
   files: z.array(z.object({ path: z.string(), changed: z.boolean() })),
 });
 export type TaskDetails = z.infer<typeof taskDetailsSchema>;
+
+export const findingSchema = z.object({
+  id: z.string(),
+  priority: z.enum(["high", "medium", "low"]),
+  title: z.string(),
+  detail: z.string(),
+  file: z.string(),
+  line: z.number().int().nullable(),
+  /** Already given to the agent to fix. */
+  sent: z.boolean(),
+});
+export type Finding = z.infer<typeof findingSchema>;
+
+/** What a coding task changed, and where its pull request stands. */
+export const codeSchema = z.object({
+  branch: z.string().nullable(),
+  base: z.string().nullable(),
+  problem: z.string().nullable(),
+  files: z.array(
+    z.object({
+      path: z.string(),
+      previousPath: z.string().nullable(),
+      kind: z.string(),
+      additions: z.number(),
+      deletions: z.number(),
+      /** Null when it is too long or not text. */
+      patch: z.string().nullable(),
+    }),
+  ),
+  pull: z
+    .object({
+      number: z.number(),
+      title: z.string(),
+      state: z.enum(["draft", "open", "merged", "closed"]),
+      url: z.string(),
+      checks: z.object({ state: z.string(), total: z.number(), passed: z.number(), failed: z.number() }),
+      review: z.string(),
+      mergeability: z.string(),
+    })
+    .nullable(),
+  /** Why GitHub could not be asked. */
+  pullNote: z.string().nullable(),
+  autofix: z.object({ on: z.boolean(), tries: z.number(), max: z.number(), note: z.string().nullable() }),
+  review: z
+    .object({ id: z.string(), state: z.enum(["running", "needs-input", "done", "failed"]), threadId: z.string().nullable(), findings: z.array(findingSchema) })
+    .nullable(),
+});
+export type CodeView = z.infer<typeof codeSchema>;
 
 export const itemSchema = z.object({
   id: z.string(),
@@ -153,6 +203,13 @@ export const rpcContract = defineRpcContract({
   // The channel's agent starts it, so it writes the title and what "done" means.
   add_task: { input: z.object({ channelId: z.string(), text: z.string().trim().min(1).max(20000) }), output: z.null() },
   task_action: { input: idInput.extend({ action: z.enum(["done", "cancel", "retry"]) }), output: z.null() },
+  code: { input: idInput, output: codeSchema },
+  /** Asks the task's agent to push and open one. */
+  open_pull: { input: idInput, output: z.null() },
+  merge_pull: { input: idInput.extend({ method: z.enum(["merge", "squash", "rebase"]) }), output: z.string() },
+  start_review: { input: idInput, output: z.null() },
+  fix_findings: { input: idInput.extend({ findings: z.array(z.string()).min(1).max(100) }), output: z.null() },
+  set_autofix: { input: idInput.extend({ on: z.boolean() }), output: z.null() },
   schedules: { input: z.null(), output: z.object({ schedules: z.array(scheduleSchema) }) },
   // A new schedule is switched on, because the user made it by hand.
   save_schedule: {
