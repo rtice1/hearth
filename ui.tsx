@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { ActivityMotion } from "@/components/ui/activity-motion";
-import { Pill } from "@/components/ui/pill";
+import { Icon } from "@/components/ui/icon";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SettingsWithControl } from "@/components/ui/settings-section";
 import { cn } from "@/lib/utils";
@@ -42,21 +42,35 @@ export function Bar({ children }: { children: ReactNode }) {
   return <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-sm">{children}</div>;
 }
 
-export function Working({ label }: { label: string }) {
+export function Spinner({ label }: { label: string }) {
   return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <ActivityMotion motion="pulse" aria-hidden className="size-1.5 rounded-full bg-success" />
-      {label}
+    <ActivityMotion
+      motion="spin"
+      icon="Loading"
+      className="shrink-0"
+      iconClassName="size-4 text-timeline-accent"
+      role="img"
+      aria-label={label}
+    />
+  );
+}
+
+/** How many things need the user. Draws nothing for none. */
+export function Count({ value, label }: { value: number; label: (value: number) => string }) {
+  if (value === 0) return null;
+  return (
+    <span
+      role="img"
+      aria-label={label(value)}
+      className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-foreground px-1.5 text-xs font-medium tabular-nums text-background"
+    >
+      {value}
     </span>
   );
 }
 
-export function Attention({ children }: { children: ReactNode }) {
-  return (
-    <Pill variant="emphasis" size="sm" className="shrink-0">
-      {children}
-    </Pill>
-  );
+export function ChannelIcon({ channel, className }: { channel: { icon: string; color: string }; className?: string }) {
+  return <Icon name={channel.icon} aria-hidden="true" className={cn("size-4 shrink-0", className)} style={{ color: channel.color }} />;
 }
 
 export type Choice = { id: string; name: string };

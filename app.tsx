@@ -3,8 +3,6 @@ import {
   definePluginApp,
   ThreadChat,
   useBbNavigate,
-  useRealtime,
-  useRealtimeConnectionState,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
@@ -13,123 +11,17 @@ import { Input } from "@/components/ui/input";
 import { ListLoadingPlaceholder } from "@/components/ui/list-loading-placeholder";
 import { SettingsRowList, SettingsSection, SettingsWithControl } from "@/components/ui/settings-section";
 import { Textarea } from "@/components/ui/textarea";
+import { ChannelsSidebar, isBlocked, NEW, PANEL, useChannels } from "./app-sidebar";
 import { TaskChat, TaskList, useTasks } from "./app-tasks";
-import type { ChannelView, rpcContract, Settings, TaskView } from "./contract";
-import {
-  Attention, Bar, messageOf, PickerRow, Problem, Row, SectionLabel, TOUCH, Working, type Choice,
-} from "./ui";
+import type { ChannelView, rpcContract, Settings } from "./contract";
+import { CHANNEL_ICONS } from "./icons";
+import { Bar, ChannelIcon, messageOf, PickerRow, Problem, Row, SectionLabel, TOUCH, type Choice } from "./ui";
 
-const PANEL = "channels";
-const NEW = "new";
-
-const STATUS: Record<ChannelView["status"], string> = {
-  none: "No chat yet",
-  idle: "",
-  working: "Working",
-  "needs-input": "Needs input",
-  failed: "Failed",
-  unread: "New reply",
-  switching: "Starting a new chat",
-};
 const PERMISSIONS = {
   "accept-edits": "Accept edits, ask for the rest",
   auto: "Auto",
   full: "Full access, never ask",
 };
-
-function useChannels(subPath: string) {
-  const rpc = useRpc<typeof rpcContract>();
-  const [channels, setChannels] = useState<ChannelView[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const refetch = useCallback(async () => {
-    try {
-      setChannels((await rpc.call("list", null)).channels);
-      setError(null);
-    } catch (cause) {
-      setError(messageOf(cause));
-    }
-  }, [rpc]);
-  const connection = useRealtimeConnectionState();
-  // Signals are not replayed, so refetch after a reconnect. Opening a chat also marks it read.
-  useEffect(() => void refetch(), [refetch, connection, subPath]);
-  useRealtime("changed", refetch);
-  return { channels, error, refetch };
-}
-
-function Status({ channel, selected }: { channel: ChannelView; selected: boolean }) {
-  const { status } = channel;
-  if (status === "needs-input" || status === "failed") return <Attention>{STATUS[status]}</Attention>;
-  if (status === "working" || status === "switching") return <Working label={STATUS[status]} />;
-  // Opening a chat marks it read a moment later.
-  if (status === "unread")
-    return selected ? null : (
-      <span className="size-2 shrink-0 rounded-full bg-timeline-accent">
-        <span className="sr-only">{STATUS.unread}</span>
-      </span>
-    );
-  return status === "none" ? <span className="shrink-0 text-xs text-muted-foreground">{STATUS.none}</span> : null;
-}
-
-function ChannelList({ channels, waiting, selectedId, open }: {
-  channels: ChannelView[];
-  waiting: TaskView[];
-  selectedId: string;
-  open: (subPath: string) => void;
-}) {
-  const row = (channel: ChannelView) => {
-    const about = channel.summary ?? channel.purpose;
-    const tasks = waiting.filter((t) => t.channelId === channel.id).length;
-    return (
-      <li key={channel.id}>
-        <Row active={channel.id === selectedId} onClick={() => open(channel.id)}>
-          <span aria-hidden="true" className="size-3.5 shrink-0 rounded-sm" style={{ background: channel.color }} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate">{channel.name}</span>
-            {about && (
-              <span className="line-clamp-2 text-xs text-muted-foreground @3xl:line-clamp-1" title={about}>
-                {about}
-              </span>
-            )}
-          </span>
-          {tasks > 0 && <Attention>{tasks === 1 ? "1 task" : `${tasks} tasks`}</Attention>}
-          <Status channel={channel} selected={channel.id === selectedId} />
-        </Row>
-      </li>
-    );
-  };
-  const live = channels.filter((c) => !c.archived);
-  const archived = channels.filter((c) => c.archived);
-  return (
-    <div className="space-y-4">
-      <ul className="space-y-0.5">
-        {live.filter((c) => c.kind === "everything").map(row)}
-        <li>
-          <Row active={selectedId === "tasks" || selectedId === "task"} onClick={() => open("tasks")}>
-            <Icon name="ListTodo" className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="flex-1">Tasks</span>
-            {waiting.length > 0 && <Attention>{waiting.length} waiting for you</Attention>}
-          </Row>
-        </li>
-      </ul>
-      <section aria-label="Channels">
-        <SectionLabel>Channels</SectionLabel>
-        <ul className="space-y-0.5">{live.filter((c) => c.kind === "channel").map(row)}</ul>
-        <Row active={selectedId === NEW} onClick={() => open(NEW)}>
-          <Icon name="Plus" className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="text-muted-foreground">New channel</span>
-        </Row>
-      </section>
-      {archived.length > 0 && (
-        <details>
-          <summary className="cursor-pointer px-2 py-1 text-xs font-semibold text-muted-foreground max-md:pointer-coarse:py-3">
-            Archived ({archived.length})
-          </summary>
-          <ul className="space-y-0.5">{archived.map(row)}</ul>
-        </details>
-      )}
-    </div>
-  );
-}
 
 function Chat({ channel, openSettings }: { channel: ChannelView; openSettings: () => void }) {
   const rpc = useRpc<typeof rpcContract>();
@@ -290,6 +182,7 @@ function SettingsForm({ channel, onSaved, refetch }: {
     name: channel?.name ?? "",
     purpose: channel?.purpose ?? "",
     color: channel?.color ?? "#3b82f6",
+    icon: channel?.icon ?? ("MessageSquare" as Settings["icon"]),
     providerId: channel?.providerId ?? "",
     model: channel?.model ?? "",
     reasoningLevel: channel?.reasoningLevel ?? "",
@@ -395,6 +288,26 @@ function SettingsForm({ channel, onSaved, refetch }: {
                     required
                     onChange={(e) => set({ purpose: e.target.value })}
                   />
+                </SettingsWithControl>
+              )}
+              {!isEverything && (
+                <SettingsWithControl label="Icon" controlPlacement="below">
+                  <div role="group" aria-label="Icon" className="flex flex-wrap gap-1">
+                    {CHANNEL_ICONS.map((icon) => (
+                      <Button
+                        key={icon}
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={icon.replace(/\d+$/, "").replace(/(?<=[a-z])(?=[A-Z])/g, " ")}
+                        aria-pressed={form.icon === icon}
+                        className="max-md:pointer-coarse:size-11"
+                        onClick={() => set({ icon })}
+                      >
+                        <ChannelIcon channel={{ icon, color: form.color }} />
+                      </Button>
+                    ))}
+                  </div>
                 </SettingsWithControl>
               )}
               <SettingsWithControl label="Color" controlPlacement="trailing">
@@ -530,80 +443,114 @@ function SettingsForm({ channel, onSaved, refetch }: {
   );
 }
 
-/** Routes: "" list, "new", "<channel id>" chat, "<channel id>/settings", "tasks", "task/<id>". */
+const TASKS_OPEN = "channels:tasks-open";
+
+/** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "new", "tasks", "tasks/<channel id>", "task/<id>". */
 function ChannelsPanel({ subPath }: { subPath: string }) {
   const navigate = useBbNavigate();
   const { channels, error, refetch } = useChannels(subPath);
-  const [id = "", view] = subPath.split("/");
   const tasks = useTasks(subPath);
-  const task = id === "task" ? tasks.tasks?.find((t) => t.id === view) : undefined;
-  const channel = channels?.find((c) => c.id === id);
-  const creating = id === NEW;
-  const settings = creating || view === "settings";
+  const [showTasks, setShowTasks] = useState(() => localStorage.getItem(TASKS_OPEN) !== "no");
+  const [id = "", view = ""] = subPath.split("/");
   const open = (next: string) => navigate.toPluginPanel(PANEL, { subPath: next });
   // Replace, so the system Back gesture does not reopen the page just closed.
   const back = (to: string) => navigate.toPluginPanel(PANEL, { subPath: to, replace: true });
 
   if (!channels)
     return error ? <div className="p-4"><Problem>{error}</Problem></div> : <ListLoadingPlaceholder label="Loading channels" />;
-  const onTasks = id === "tasks" || id === "task";
-  const detail = creating || onTasks || channel !== undefined;
-  const title = task ? `${task.key ?? "Task"}: ${task.title}` : onTasks ? "Tasks" : (channel?.name ?? "New channel");
+  const find = (each: string) => channels.find((c) => c.id === each);
+  const creating = id === NEW;
+  const task = id === "task" ? tasks.tasks?.find((t) => t.id === view) : undefined;
+  // An unknown address opens Everything, like an empty one. A task still loading is not unknown.
+  const onTasks = id === "tasks" || (id === "task" && !task);
+  const channel = creating || onTasks ? undefined : (find(task?.channelId ?? id) ?? find("everything"));
+  const settings = creating || (!task && !!channel && view === "settings");
+  const chatting = !!channel && !settings && !task;
+  // Everything shows every channel's tasks.
+  const listed = onTasks ? (find(view)?.id ?? null) : channel?.kind === "channel" ? channel.id : null;
+  const active = tasks.tasks?.filter((t) => (!listed || t.channelId === listed) && t.state !== "done" && t.state !== "canceled").length ?? 0;
+  const title = task ? task.title : onTasks ? (listed ? `${find(listed)!.name} tasks` : "All tasks") : (channel?.name ?? "New channel");
+  const backTo = task ? `tasks/${task.channelId}` : settings && channel ? channel.id : onTasks ? listed : null;
+  const list = (
+    <TaskList
+      key={listed}
+      tasks={tasks.tasks}
+      error={tasks.error}
+      channels={channels}
+      channelId={listed}
+      selectedId={task?.id}
+      open={open}
+    />
+  );
+  const toggle = () => {
+    localStorage.setItem(TASKS_OPEN, showTasks ? "no" : "yes");
+    setShowTasks(!showTasks);
+  };
   return (
     <div className="@container h-full min-h-0">
       <div className="flex h-full min-h-0">
-        <nav
-          aria-label="Channels"
-          className={`${detail ? "hidden" : "block"} w-full shrink-0 overflow-y-auto border-border p-2 @3xl:block @3xl:w-64 @3xl:border-r`}
-        >
-          {error && <Problem>{error}</Problem>}
-          <ChannelList channels={channels} waiting={tasks.waiting} selectedId={id} open={open} />
-        </nav>
-        {detail ? (
-          <section aria-label={title} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-2 @3xl:px-4">
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Back"
-                className={`size-7 shrink-0 text-muted-foreground max-md:pointer-coarse:size-11 ${(settings && channel) || task ? "" : "@3xl:hidden"}`}
-                onClick={() => back(task ? "tasks" : settings && channel ? channel.id : "")}
-              >
-                <Icon name="ChevronLeft" />
-              </Button>
-              <h2 className="min-w-0 truncate text-sm font-medium">{title}</h2>
-              {channel?.model && (
-                <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                  {channel.providerId} / {channel.model}
-                </span>
-              )}
-              {channel && !settings && (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Settings"
-                  className="ml-auto size-7 shrink-0 text-muted-foreground max-md:pointer-coarse:size-11"
-                  onClick={() => open(`${channel.id}/settings`)}
-                >
-                  <Icon name="Settings" />
-                </Button>
-              )}
-            </header>
-            {task ? (
-              <TaskChat key={task.id} task={task} refetch={tasks.refetch} />
-            ) : onTasks ? (
-              <TaskList tasks={tasks.tasks} error={tasks.error} channels={channels} open={open} />
-            ) : settings ? (
-              <SettingsForm key={id} channel={channel ?? null} onSaved={back} refetch={refetch} />
-            ) : (
-              channel && <Chat key={id} channel={channel} openSettings={() => open(`${channel.id}/settings`)} />
+        <section aria-label={title} className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-2 @3xl:px-4">
+            {backTo && <IconButton icon="ChevronLeft" label="Back" onClick={() => back(backTo)} />}
+            {channel && <ChannelIcon channel={channel} className="ml-1" />}
+            <h2 className="min-w-0 flex-1 truncate text-sm font-medium">{title}</h2>
+            {chatting && <IconButton icon="Settings" label="Settings" onClick={() => open(`${channel.id}/settings`)} />}
+            {(chatting || task) && (
+              <IconButton
+                icon="PanelRight"
+                label={showTasks ? "Hide tasks" : "Show tasks"}
+                className="hidden @4xl:inline-flex"
+                onClick={toggle}
+              />
             )}
-          </section>
-        ) : (
-          <p className="m-auto hidden text-sm text-muted-foreground @3xl:block">Choose a channel</p>
+          </header>
+          {chatting && active > 0 && (
+            <button
+              type="button"
+              className="flex min-h-11 cursor-pointer items-center gap-2 border-b border-border px-4 text-sm hover:bg-state-hover @4xl:hidden"
+              onClick={() => open(listed ? `tasks/${listed}` : "tasks")}
+            >
+              <Icon name="ListTodo" className="size-4 text-muted-foreground" />
+              <span className="flex-1 text-left">{active === 1 ? "1 task" : `${active} tasks`}</span>
+              <span className="text-muted-foreground">See all</span>
+              <Icon name="ChevronRight" className="size-4 text-muted-foreground" />
+            </button>
+          )}
+          {error && <Bar><Problem>{error}</Problem></Bar>}
+          {task ? (
+            <TaskChat key={task.id} task={task} refetch={tasks.refetch} />
+          ) : onTasks ? (
+            list
+          ) : settings ? (
+            <SettingsForm key={channel?.id ?? NEW} channel={channel ?? null} onSaved={back} refetch={refetch} />
+          ) : (
+            channel && <Chat key={channel.id} channel={channel} openSettings={() => open(`${channel.id}/settings`)} />
+          )}
+        </section>
+        {(chatting || task) && showTasks && (
+          <aside aria-label="Tasks" className="hidden w-80 shrink-0 flex-col border-l border-border @4xl:flex">
+            <header className="flex h-11 shrink-0 items-center border-b border-border px-5">
+              <h2 className="text-sm font-medium">Tasks</h2>
+            </header>
+            {list}
+          </aside>
         )}
       </div>
     </div>
+  );
+}
+
+function IconButton({ icon, label, className = "", onClick }: { icon: string; label: string; className?: string; onClick: () => void }) {
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label={label}
+      className={`size-7 shrink-0 text-muted-foreground max-md:pointer-coarse:size-11 ${className}`}
+      onClick={onClick}
+    >
+      <Icon name={icon} />
+    </Button>
   );
 }
 
@@ -611,7 +558,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
 function useWaitingBadge() {
   const { channels } = useChannels("");
   const { waiting } = useTasks("");
-  const blocked = channels?.filter((c) => !c.archived && (c.status === "needs-input" || c.status === "failed")).length ?? 0;
+  const blocked = channels?.filter(isBlocked).length ?? 0;
   const count = waiting.length + blocked;
   return count > 0 ? { count, label: `${count} waiting for you` } : null;
 }
@@ -624,5 +571,6 @@ export default definePluginApp((app) => {
     path: PANEL,
     component: ChannelsPanel,
     experimental_useBadge: useWaitingBadge,
+    experimental_sidebar: ChannelsSidebar,
   });
 });
