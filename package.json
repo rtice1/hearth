@@ -14,7 +14,15 @@
     },
     "server": "./server.ts",
     "app": "./app.tsx",
-    "skills": []
+    "skills": [],
+    "themes": [
+      {
+        "id": "hearth",
+        "name": "Hearth",
+        "description": "Warm paper by day, warm charcoal by night.",
+        "css": "./themes/hearth.css"
+      }
+    ]
   },
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.343",
