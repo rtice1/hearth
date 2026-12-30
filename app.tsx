@@ -25,7 +25,7 @@ import { ChatView } from "./chat-view";
 import { page, registerCommands } from "./commands";
 import type { ChannelView, rpcContract, Settings } from "./contract";
 import { CHANNEL_ICONS } from "./icons";
-import { Bar, ChannelIcon, Count, IconButton, messageOf, NameForm, PickerRow, Problem, Row, SectionLabel, tint, TOUCH, type Choice } from "./ui";
+import { Bar, Beam, ChannelIcon, Count, GLASS, IconButton, messageOf, NameForm, PickerRow, Problem, Row, SectionLabel, tint, TOUCH, type Choice } from "./ui";
 
 const PERMISSIONS = {
   "accept-edits": "Accept edits, ask for the rest",
@@ -330,7 +330,8 @@ function SettingsForm({ channel, defaults, group, onSaved, refetch }: {
       </SettingsSection>
   );
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
+    <div className="min-h-0 flex-1 overflow-y-auto" style={{ "--channel": form.color } as CSSProperties}>
+      <Beam active={false} />
       <div className="mx-auto w-full max-w-3xl space-y-6 p-4 md:p-5">
         <form
           className="space-y-6"
@@ -538,7 +539,7 @@ function TabBar({ tab, waiting, open }: { tab: "chat" | "tasks"; waiting: number
       aria-label="Chat and tasks"
       className="flex shrink-0 justify-center pb-2 pt-1 pointer-coarse:group-has-[:is(input,textarea,[contenteditable=true]):focus]/page:hidden @4xl:hidden"
     >
-      <div className="flex gap-1 rounded-full border border-border bg-card p-1 shadow-md">
+      <div className="flex gap-1 rounded-full border border-border bg-card p-1 shadow-lg">
         {([["chat", "MessageSquare", "Chat"], ["tasks", "ListTodo", "Tasks"]] as const).map(([each, icon, label]) => (
           <button
             key={each}
@@ -546,7 +547,7 @@ function TabBar({ tab, waiting, open }: { tab: "chat" | "tasks"; waiting: number
             aria-current={tab === each ? "page" : undefined}
             className={cn(
               "flex h-11 min-w-24 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-              tab === each ? "bg-sidebar-accent text-foreground" : "text-muted-foreground hover:bg-state-hover",
+              tab === each ? "bg-foreground/10 text-foreground" : "text-muted-foreground hover:bg-state-hover",
             )}
             onClick={() => open(each)}
           >
@@ -605,6 +606,10 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   const newGroup = creating ? channels.find((c) => c.id === view)?.group : undefined;
   const title = task ? task.title : creating ? (newGroup ? `New channel in ${newGroup}` : "New channel") : onTasks ? (all ? "All tasks" : `${channel.name} tasks`) : channel.name;
   const waiting = tasks.waiting.filter((t) => all || t.channelId === channel.id).length;
+  const working =
+    channel.status === "working" ||
+    channel.status === "switching" ||
+    !!tasks.tasks?.some((t) => t.state === "working" && (all || t.channelId === channel.id));
   const openSettings = () => open(`${channel.id}/settings`);
   const list = (header?: string) => (
     <TaskList
@@ -623,7 +628,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
     <IconButton
       icon="ListTodo"
       label={showTasks ? "Hide tasks" : "Show tasks"}
-      className="hidden @4xl:inline-flex"
+      className={cn("hidden @4xl:inline-flex", GLASS)}
       onClick={() => {
         localStorage.setItem(TASKS_OPEN, showTasks ? "no" : "yes");
         setShowTasks(!showTasks);
@@ -633,12 +638,13 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   return (
     <div className="@container h-full min-h-0" style={{ "--channel": channel.color } as CSSProperties}>
       <div className="flex h-full min-h-0">
-        <section aria-label={title} className="group/page flex min-h-0 min-w-0 flex-1 flex-col">
+        <section aria-label={title} className="group/page relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
+          {!settings && <Beam active={working} />}
           {task ? (
             <TaskPage key={task.id} task={task} onBack={() => back(`tasks/${task.channelId}`)} extra={toggle} refetch={tasks.refetch} />
           ) : (
             <>
-              <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border-seam px-2 @3xl:px-4">
+              <header className="flex h-12 shrink-0 items-center gap-2 px-2 @3xl:px-4">
                 {settings && <IconButton icon="ChevronLeft" label="Back" onClick={() => back(creating ? "" : channel.id)} />}
                 <h2 className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium">
                   {chatting ? (
@@ -697,7 +703,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
         </section>
         {(chatting || task) && showTasks && (
           <aside aria-label="Tasks" className="hidden w-80 shrink-0 flex-col border-l border-border-seam @4xl:flex">
-            {list(cn("border-b border-border-seam", task ? "h-14" : "h-11"))}
+            {list(task ? "h-14" : "h-12")}
           </aside>
         )}
       </div>

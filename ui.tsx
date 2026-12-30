@@ -28,7 +28,7 @@ export function Row({ active, onClick, children }: { active?: boolean; onClick: 
       type="button"
       aria-current={active ? "page" : undefined}
       onClick={onClick}
-      className={cn(ROW, active ? "bg-sidebar-accent text-foreground" : "hover:bg-state-hover")}
+      className={cn(ROW, active ? "bg-foreground/9 text-foreground shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--foreground)_7%,transparent)]" : "hover:bg-state-hover")}
     >
       {children}
     </button>
@@ -117,7 +117,7 @@ export function Count({ value, label }: { value: number; label: (value: number) 
     <span
       role="img"
       aria-label={label(value)}
-      className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-foreground px-1.5 text-xs font-medium tabular-nums text-background"
+      className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-attention px-1.5 text-xs font-semibold tabular-nums text-attention-foreground"
     >
       {value}
     </span>
@@ -127,13 +127,55 @@ export function Count({ value, label }: { value: number; label: (value: number) 
 /** Mixed with the text color, so any channel color stays visible in light and dark. */
 export const tint = (color: string) => `color-mix(in oklab, ${color} 78%, var(--foreground))`;
 
-/** The channel's icon on a tile of its color. */
+/** Buttons and tabs that float on the page like small pieces of glass. */
+export const GLASS =
+  "rounded-full bg-foreground/7 shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--foreground)_8%,transparent),inset_0_1px_0_color-mix(in_oklab,var(--background)_20%,transparent)] dark:shadow-[inset_0_0_0_1px_rgb(255_255_255/0.07),inset_0_1px_0_rgb(255_255_255/0.08)]";
+
+const light = (percent: number) => `color-mix(in oklab, var(--beam) ${percent}%, transparent)`;
+const fade = (shape: string) => ({ maskImage: shape, WebkitMaskImage: shape });
+// Two sets of rays with different spacing, so they never line up into a pattern.
+const RAYS = [[5, 34], [8, 44]]
+  .map(([gap, strength]) => `repeating-conic-gradient(from 122deg at 50% -7rem, transparent 0deg, ${light(strength!)} ${gap! * 0.3}deg, transparent ${gap! * 0.7}deg, transparent ${gap}deg)`)
+  .join();
+// Each speck repeats at its own large size, so no grid shows.
+const DUST = [[211, 12, 30], [283, 71, 14], [337, 38, 52], [263, 88, 66], [389, 55, 8], [307, 24, 80], [241, 47, 38]];
+const SPECKS = DUST.map(([size, x, y]) => `radial-gradient(circle at ${x}% ${y}%, color-mix(in oklab, var(--channel) 50%, white) 0 0.5px, transparent 1.3px) 0 0 / ${size}px ${size}px`).join();
+
+/** Light falling from the top of the page in the channel's color, held to a brightness text stays readable on. It breathes, and its dust falls, while an agent works. */
+export function Beam({ active }: { active: boolean }) {
+  return (
+    <div
+      aria-hidden="true"
+      data-active={active || undefined}
+      className="channels-beam pointer-events-none absolute inset-x-0 top-0 -z-10 h-80 overflow-hidden opacity-35 [--beam:oklch(from_var(--channel)_max(l,0.62)_c_h)] dark:opacity-75 dark:[--beam:oklch(from_var(--channel)_min(l,0.55)_c_h)] @3xl:dark:opacity-100"
+    >
+      <style>{`
+        @keyframes channels-breathe { 50% { opacity: 0.45 } }
+        @keyframes channels-fall { to { background-position: ${DUST.map(([size]) => `0 ${size}px`).join()} } }
+        @media (prefers-reduced-motion: no-preference) {
+          .channels-beam[data-active] > .rays { animation: channels-breathe 4s ease-in-out infinite }
+          .channels-beam[data-active] > .dust { animation: channels-fall 24s linear infinite }
+        }
+      `}</style>
+      <div className="absolute inset-0" style={{ background: `radial-gradient(17rem 6rem at 50% 0, ${light(60)}, transparent), radial-gradient(24rem 18rem at 50% 0, ${light(16)}, transparent)` }} />
+      <div className="rays absolute inset-0" style={{ background: RAYS, ...fade("radial-gradient(17rem 19rem at 50% 0, black, rgb(0 0 0 / 0.35) 35%, transparent)") }} />
+      <div className="dust absolute inset-0 hidden dark:block" style={{ background: SPECKS, ...fade("radial-gradient(16rem 18rem at 50% 0, black, transparent)") }} />
+      <div className="absolute inset-x-0 top-0 h-px" style={{ background: `linear-gradient(90deg, transparent 15%, ${light(90)} 50%, transparent 85%)` }} />
+    </div>
+  );
+}
+
+/** The channel's icon on a lit tile of its color. */
 export function ChannelIcon({ channel, className }: { channel: { icon: string; color: string }; className?: string }) {
   return (
     <span
       aria-hidden="true"
       className={cn("inline-flex size-6 shrink-0 items-center justify-center rounded-[28%]", className)}
-      style={{ color: tint(channel.color), backgroundColor: `color-mix(in oklab, ${channel.color} 16%, transparent)` }}
+      style={{
+        color: tint(channel.color),
+        background: `linear-gradient(color-mix(in oklab, ${channel.color} 30%, transparent), color-mix(in oklab, ${channel.color} 12%, transparent))`,
+        boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${channel.color} 22%, transparent), inset 0 1px 0 color-mix(in oklab, ${channel.color} 45%, transparent)`,
+      }}
     >
       <Icon name={channel.icon} className="size-[62%]" />
     </span>

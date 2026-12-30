@@ -19,7 +19,7 @@
       {
         "id": "hearth",
         "name": "Hearth",
-        "description": "Warm paper by day, warm charcoal by night.",
+        "description": "Near black glass lit from above, with a crisp light twin.",
         "css": "./themes/hearth.css"
       }
     ]
