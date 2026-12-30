@@ -58,14 +58,35 @@ const MIGRATIONS = [
   `ALTER TABLE channels ADD COLUMN group_name TEXT`,
   // Briefing 3 only taught Everything about groups, so the other chats need no fresh start.
   `UPDATE channels SET briefing = 3 WHERE kind = 'channel' AND briefing = 2`,
+  `CREATE TABLE schedules (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('task', 'brief', 'checkin')),
+    automation_id TEXT NOT NULL UNIQUE,
+    channel_id TEXT NOT NULL REFERENCES channels (id),
+    title TEXT NOT NULL,
+    instructions TEXT NOT NULL,
+    done_when TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  // One row per run bb reported. The primary key is what stops a second start.
+  `CREATE TABLE schedule_runs (
+    run_id TEXT PRIMARY KEY,
+    schedule_id TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('held', 'started', 'skipped', 'failed')),
+    note TEXT
+  )`,
+  `CREATE INDEX runs_by_schedule ON schedule_runs (schedule_id, at)`,
+  `ALTER TABLE task_links ADD COLUMN nudged_at INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE task_links ADD COLUMN decisions TEXT NOT NULL DEFAULT '[]'`,
 ];
 
 /** Raise this when instructions or tools change, so older chats offer a fresh start. */
-export const BRIEFING = 3;
+export const BRIEFING = 4;
 
 const LINK_COLUMNS = `id, request_key AS requestKey, channel_id AS channelId, origin_thread_id AS originThreadId,
   title, instructions, done_when AS doneWhen, task_id AS taskId, task_key AS taskKey, thread_id AS threadId,
-  ready, summary, last_error AS lastError, created_at AS createdAt, closed_at IS NOT NULL AS closed`;
+  ready, summary, decisions, last_error AS lastError, created_at AS createdAt, closed_at IS NOT NULL AS closed`;
 const LINK_FIELDS = {
   requestKey: "request_key",
   originThreadId: "origin_thread_id",
@@ -74,6 +95,7 @@ const LINK_FIELDS = {
   threadId: "thread_id",
   ready: "ready",
   summary: "summary",
+  decisions: "decisions",
   lastError: "last_error",
 } as const;
 
@@ -90,10 +112,24 @@ export type TaskLink = {
   threadId: string | null;
   ready: number;
   summary: string | null;
+  /** JSON list of strings. */
+  decisions: string;
   lastError: string | null;
   createdAt: number;
   closed: boolean;
 };
+
+export type Schedule = {
+  id: string;
+  kind: "task" | "brief" | "checkin";
+  automationId: string;
+  channelId: string;
+  title: string;
+  instructions: string;
+  doneWhen: string;
+};
+type Run = { at: number; state: "held" | "started" | "skipped" | "failed"; note: string | null };
+const SCHEDULE_COLUMNS = "id, kind, automation_id AS automationId, channel_id AS channelId, title, instructions, done_when AS doneWhen";
 
 const COLUMNS = `id, kind, name, purpose, color, icon, provider_id AS providerId, model,
   reasoning_level AS reasoningLevel, permission_mode AS permissionMode,
@@ -185,10 +221,60 @@ export function openStore(storage: BbPluginApi["storage"]) {
     close: (id: string, closed: boolean) =>
       db.prepare("UPDATE task_links SET closed_at = ? WHERE id = ?").run(closed ? Date.now() : null, id),
     remove: (id: string) => db.prepare("DELETE FROM task_links WHERE id = ?").run(id),
+    nudged: (id: string) => db.prepare("UPDATE task_links SET nudged_at = ? WHERE id = ?").run(Date.now(), id),
+    lastNudge: (id: string) => db.prepare<[string], number>("SELECT nudged_at FROM task_links WHERE id = ?").pluck().get(id) ?? 0,
+  };
+
+  const schedulesWhere = (rest: string, ...values: string[]) =>
+    db.prepare<string[], Schedule>(`SELECT ${SCHEDULE_COLUMNS} FROM schedules ${rest}`).all(...values);
+  const schedules = {
+    list: () => schedulesWhere("ORDER BY created_at"),
+    get: (id: string) => schedulesWhere("WHERE id = ?", id)[0],
+    byAutomation: (id: string) => schedulesWhere("WHERE automation_id = ?", id)[0],
+    create: (s: Schedule) =>
+      db
+        .prepare(
+          `INSERT INTO schedules (id, kind, automation_id, channel_id, title, instructions, done_when, created_at)
+           VALUES (@id, @kind, @automationId, @channelId, @title, @instructions, @doneWhen, @createdAt)`,
+        )
+        .run({ ...s, createdAt: Date.now() }),
+    update: (id: string, s: Omit<Schedule, "id" | "kind" | "automationId">) =>
+      db
+        .prepare("UPDATE schedules SET channel_id = @channelId, title = @title, instructions = @instructions, done_when = @doneWhen WHERE id = @id")
+        .run({ channelId: s.channelId, title: s.title, instructions: s.instructions, doneWhen: s.doneWhen, id }),
+    remove: db.transaction((id: string) => {
+      db.prepare("DELETE FROM schedule_runs WHERE schedule_id = ?").run(id);
+      db.prepare("DELETE FROM schedules WHERE id = ?").run(id);
+    }),
+    /** False if this run was already claimed. */
+    claim: (runId: string, scheduleId: string) =>
+      db
+        .prepare("INSERT INTO schedule_runs (run_id, schedule_id, at, state) VALUES (?, ?, ?, 'skipped') ON CONFLICT DO NOTHING")
+        .run(runId, scheduleId, Date.now()).changes === 1,
+    setRun: (runId: string, state: Run["state"], note: string | null) =>
+      db.prepare("UPDATE schedule_runs SET state = ?, note = ? WHERE run_id = ?").run(state, note, runId),
+    lastRun: (id: string) =>
+      db.prepare<[string], Run>("SELECT at, state, note FROM schedule_runs WHERE schedule_id = ? ORDER BY at DESC, rowid DESC LIMIT 1").get(id) ?? null,
+    startedSince: (time: number) =>
+      db.prepare<[number], number>("SELECT count(*) FROM schedule_runs WHERE at >= ? AND state = 'started' AND run_id NOT LIKE 'manual:%'").pluck().get(time)!,
+    dropHeld: (id: string) =>
+      db.prepare("UPDATE schedule_runs SET state = 'skipped', note = 'Skipped: it was switched off.' WHERE schedule_id = ? AND state = 'held'").run(id),
+    /** Takes every held run off hold and returns the newest of each schedule. */
+    takeHeld: db.transaction(() => {
+      const held = db
+        .prepare<[], { runId: string; scheduleId: string }>(
+          "SELECT run_id AS runId, schedule_id AS scheduleId FROM schedule_runs WHERE state = 'held' ORDER BY at DESC, rowid DESC",
+        )
+        .all();
+      // The time moves too, so today's limit counts it today.
+      db.prepare("UPDATE schedule_runs SET state = 'skipped', note = NULL, at = ? WHERE state = 'held'").run(Date.now());
+      return held.filter((run, i) => held.findIndex((other) => other.scheduleId === run.scheduleId) === i);
+    }),
   };
 
   return {
     links,
+    schedules,
     tasksProject: (id: string) =>
       db.prepare<[string], string | null>("SELECT tasks_project_id FROM channels WHERE id = ?").pluck().get(id) ?? null,
     setTasksProject: (id: string, projectId: string) =>

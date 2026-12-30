@@ -151,7 +151,8 @@ async function setup() {
   };
   const greet = (threadId: string) =>
     harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: threadId }), lastAssistantText: "Ready" });
-  return { talk, greet, markRead, summarize, archive, retry, tasks, tracker, callRpc, tool, startEverything, harness, statuses, spawn, update, send, call, channels, find, create, instructions };
+  const rows = (threadId: string, all: any[]) => chats.set(threadId, all);
+  return { rows, talk, greet, markRead, summarize, archive, retry, tasks, tracker, callRpc, tool, startEverything, harness, statuses, spawn, update, send, call, channels, find, create, instructions };
 }
 
 test("starts with one Everything, which cannot be archived", async () => {
@@ -569,4 +570,173 @@ test("only Everything can check a channel's status, and gets its last reply and 
   expect(detail).toContain("Rome in May");
   expect(detail).toContain("Night train wins");
   expect(await t.tool("channel_status", {}, chat).catch((e) => String(e))).not.toContain("Night train");
+});
+
+/** A stand-in for bb's Automations and alert levels. `due` is what bb does when a run is due. */
+async function withSchedules() {
+  const t = await setup();
+  const jobs = new Map<string, any>();
+  const levels = new Map<string, string>();
+  const original = t.callRpc.getMockImplementation()!;
+  t.callRpc.mockImplementation(async (args: any) => {
+    const { method, input } = args;
+    if (method === "threadNotifications.list")
+      return { threads: Object.fromEntries(input.threadIds.map((id: string) => [id, { own: levels.get(id) ?? "inherit" }])) };
+    if (method === "threadNotifications.set") return levels.set(input.threadId, input.level), {};
+    if (!method.startsWith("automations_")) return original(args);
+    const job = jobs.get(input.automationId);
+    if (method === "automations_create") {
+      const id = `auto_${jobs.size + 1}`;
+      jobs.set(id, { id, enabled: input.enabled, trigger: input.trigger, nextRunAt: Date.now() + 60_000 });
+      return jobs.get(id);
+    }
+    if (method === "automations_list") return [...jobs.values()];
+    if (method === "automations_delete") jobs.delete(input.automationId);
+    if (method === "automations_update") Object.assign(job, { trigger: input.trigger });
+    if (method === "automations_pause") job.enabled = false;
+    if (method === "automations_resume") job.enabled = true;
+    return {};
+  });
+  const due = (runId: string, automationId = "auto_1"): Promise<string> => t.call("run_schedule", { automationId, runId });
+  const plan = (channelId: string) =>
+    t.call("save_schedule", { id: null, channelId, title: "Fares", instructions: "Check fares", cron: "0 8 * * *" });
+  const settle = (patch: any) =>
+    t.call("set_proactive", { paused: false, brief: { on: false, time: "08:00" }, checkins: { on: false }, quiet: { on: false, from: "22:00", to: "07:00" }, dailyLimit: 10, ...patch });
+  return { ...t, jobs, levels, due, plan, settle, tick: () => t.harness.behavior.runSchedule("quiet-hours") };
+}
+const at = (time: string) => vi.setSystemTime(new Date(`2026-12-30T${time}:00`));
+async function onClock(work: () => Promise<void>) {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    await work();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+test("a due run starts one task, also when bb reports it twice or after a restart", async () => {
+  const t = await withSchedules();
+  await t.plan(await t.create());
+  expect(await Promise.all([t.due("run_1"), t.due("run_1")])).toEqual(["Started TRAVEL-1.", "This run was already handled."]);
+  expect(await t.due("run_1")).toContain("already handled");
+  // The next one waits while the first is working, so they never pile up.
+  t.statuses.set("thr_2", "active");
+  expect(await t.due("run_2")).toContain("still open");
+  expect(t.tracker.size).toBe(1);
+  await t.tool("finish_task", { summary: "Cheap" }, "thr_2");
+  expect(await t.due("run_3")).toBe("Started TRAVEL-2.");
+  // A crashed one does not block the schedule.
+  t.statuses.set("thr_3", "error");
+  expect(await t.due("run_4")).toBe("Started TRAVEL-3.");
+});
+
+test("an agent's schedule stays off until the user switches it on", async () => {
+  const t = await withSchedules();
+  await t.create();
+  const plan = { title: "Fares", instructions: "Check fares", done_when: "A list", cron: "0 8 * * 1" };
+  expect(await t.tool("create_schedule", plan, "thr_1")).toContain("It is off");
+  const [saved] = (await t.call("schedules", null)).schedules;
+  expect(saved).toMatchObject({ title: "Fares", cron: "0 8 * * 1", on: false, nextRunAt: null, last: null });
+  await t.call("set_schedule", { id: saved.id, on: true });
+  expect(t.jobs.get("auto_1").enabled).toBe(true);
+  await t.tool("stop_schedule", { title: "fares" }, "thr_1");
+  expect(t.jobs.get("auto_1").enabled).toBe(false);
+  // Deleting it in bb's own list removes it here.
+  t.jobs.clear();
+  expect((await t.call("schedules", null)).schedules).toEqual([]);
+});
+
+test("pause all and the daily limit stop scheduled work, but not Run now", async () => {
+  const t = await withSchedules();
+  await t.plan(await t.create());
+  const [{ id }] = (await t.call("schedules", null)).schedules;
+  await t.settle({ paused: true });
+  expect(await t.due("run_1")).toContain("paused");
+  await t.settle({ dailyLimit: 1 });
+  expect(await t.due("run_2")).toBe("Started TRAVEL-1.");
+  await t.tool("finish_task", { summary: "Cheap" }, "thr_2");
+  expect(await t.due("run_3")).toContain("daily limit");
+  expect(t.tracker.size).toBe(1);
+  expect(await t.call("run_schedule_now", { id })).toBe("Started TRAVEL-2.");
+});
+
+test("quiet hours hold work, start it once afterwards, and give alerts their old level back", () =>
+  onClock(async () => {
+    at("23:30");
+    const t = await withSchedules();
+    await t.plan(await t.create());
+    const other = await t.create({ name: "House" });
+    t.levels.set((await t.find(other)).threadId!, "input-only");
+    await t.settle({ quiet: { on: true, from: "22:00", to: "07:00" } });
+    expect([...t.levels]).toEqual([["thr_2", "muted"], ["thr_1", "muted"]]);
+    expect(await t.due("run_1")).toContain("quiet hours");
+    expect(await t.due("run_2")).toContain("quiet hours");
+    await t.tick();
+    expect(t.tracker.size).toBe(0);
+    vi.setSystemTime(new Date("2026-12-31T07:00:00"));
+    await t.tick();
+    await t.tick();
+    expect(t.tracker.size).toBe(1);
+    expect([...t.levels]).toEqual([["thr_2", "input-only"], ["thr_1", "inherit"]]);
+  }));
+
+test("a held run is dropped when its schedule is switched off", () =>
+  onClock(async () => {
+    at("23:30");
+    const t = await withSchedules();
+    await t.plan(await t.create());
+    await t.settle({ quiet: { on: true, from: "22:00", to: "07:00" } });
+    await t.due("run_1");
+    await t.call("set_schedule", { id: (await t.call("schedules", null)).schedules[0].id, on: false });
+    vi.setSystemTime(new Date("2026-12-31T07:00:00"));
+    await t.tick();
+    expect(t.tracker.size).toBe(0);
+  }));
+
+test("the brief lists what waits, and a check-in speaks once and only when there is something to say", () =>
+  onClock(async () => {
+    at("08:00");
+    const t = await withSchedules();
+    await t.create();
+    const main = await t.startEverything();
+    await t.settle({ brief: { on: true, time: "08:30" }, checkins: { on: true } });
+    expect([...t.jobs.values()].map((j) => [j.enabled, j.trigger.cron])).toEqual([[true, "30 8 * * *"], [true, "15 * * * *"]]);
+    const said = () => t.send.mock.calls.filter(([c]) => c.threadId === main).map(([c]) => c.input[0].text);
+    expect(await t.due("c1", "auto_2")).toBe("Nothing to say.");
+    expect(said()).toEqual([]);
+
+    await t.tool("create_task", job, "thr_1");
+    await t.tool("finish_task", { summary: "Night train wins" }, "thr_3");
+    expect(await t.due("c2", "auto_2")).toBe("Nothing to say.");
+    at("13:00");
+    expect(await t.due("c3", "auto_2")).toBe("Checked in.");
+    expect(await t.due("c4", "auto_2")).toBe("Nothing to say.");
+    expect(said()).toHaveLength(1);
+
+    await t.due("b1");
+    expect(said()[1]).toContain('Waiting for the user:\n- TRAVEL-1 in Travel');
+    expect(said()[1]).toContain("Night train wins");
+    // Switching both off leaves nothing running in bb.
+    await t.settle({});
+    expect([...t.jobs.values()].some((j) => j.enabled)).toBe(false);
+  }));
+
+test("a task shows its decisions, its files and what it is doing", async () => {
+  const t = await setup();
+  await t.create();
+  await t.tool("create_task", job, "thr_1");
+  const [{ id }] = await t.tasks();
+  t.rows("thr_2", [
+    { kind: "turn", children: [
+      { kind: "work", workKind: "file-read", status: "completed", path: "a.md" },
+      { kind: "work", workKind: "file-change", status: "completed", change: { path: "b.md" } },
+      { kind: "work", workKind: "file-read", status: "completed", path: "b.md" },
+    ] },
+    { kind: "work", workKind: "command", status: "pending", command: "npm test", description: null },
+  ]);
+  expect(await t.call("task_details", { id })).toEqual({
+    now: "Running npm test", decisions: [], files: [{ path: "a.md", changed: false }, { path: "b.md", changed: true }],
+  });
+  await t.tool("finish_task", { summary: "Done", decisions: ["Skipped buses"] }, "thr_2");
+  expect((await t.call("task_details", { id })).decisions).toEqual(["Skipped buses"]);
 });

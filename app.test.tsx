@@ -16,6 +16,7 @@ const task = {
   summary: "Done", error: null, threadId: "thr_9", updatedAt: 1,
 };
 const packing = { ...channel, id: "c2", name: "Packing", status: "unread", group: "Trips" };
+const plan = { id: "s1", channelId: "c1", title: "Check fares", instructions: "Look", cron: "30 8 * * 1-5", on: true, nextRunAt: Date.now() + 1000, last: null };
 const actions: unknown[] = [];
 const render = (subPath: string, save?: (input: any) => unknown, component = app.navPanels[0]!.component) =>
   renderSlot({ ...app.navPanels[0]!, component }, { subPath }, {
@@ -24,6 +25,12 @@ const render = (subPath: string, save?: (input: any) => unknown, component = app
       set_group: (input: unknown) => (actions.push(input), null),
       rename_group: (input: unknown) => (actions.push(input), null),
       summary_settings: () => ({ model: { providerId: "claude-code", model: "sonnet" }, error: "Out of credit" }),
+      schedules: () => ({ schedules: [plan] }),
+      proactive: () => ({ paused: false, brief: { on: false, time: "08:00" }, checkins: { on: false }, quiet: { on: false, from: "22:00", to: "07:00" }, dailyLimit: 10 }),
+      set_proactive: (input: unknown) => (actions.push(input), null),
+      set_schedule: (input: unknown) => (actions.push(input), null),
+      save_schedule: (input: unknown) => (actions.push(input), null),
+      task_details: () => ({ now: null, decisions: ["Skipped buses"], files: [{ path: "a.md", changed: true }] }),
       tasks: () => ({ tasks: [task, { ...task, id: "k2", title: "Book hotel", state: "working" }, { ...task, id: "k3", title: "Quit early", state: "stopped" }] }),
       archive: (input: unknown) => (actions.push(input), null),
       add_task: (input: unknown) => (actions.push(input), null),
@@ -82,7 +89,7 @@ test("an unknown address opens Everything", async () => {
 test("tasks list what needs the user first, keep to their channel, and a reviewed one can be marked done", async () => {
   const list = render("tasks/c1");
   await list.findByText("Compare trains");
-  expect(list.getAllByRole("listitem").map((li) => li.querySelector(".line-clamp-2")!.textContent)).toEqual([
+  expect(list.getAllByRole("listitem").flatMap((li) => li.querySelector(".line-clamp-2")?.textContent ?? [])).toEqual([
     "Compare trains", "Quit early", "Book hotel",
   ]);
   fireEvent.click(list.getByRole("button", { name: "Resolved" }));
@@ -210,4 +217,27 @@ test("keyboard commands follow the channel that is open", async () => {
   expect(await list.findByRole("textbox", { name: "Add a task" })).toBe(document.activeElement);
   expect(run("toggle-tasks")).toEqual(["c1"]);
   list.lifecycle.unmount();
+});
+
+test("schedules can be switched, edited, planned and all paused", async () => {
+  const page = render("tasks/c1");
+  fireEvent.click(await page.findByRole("button", { name: "Scheduled" }));
+  await page.findByText(/^Weekdays at 0?8:30/);
+  fireEvent.click(page.getByRole("switch", { name: "Check fares" }));
+  await waitFor(() => expect(actions.at(-1)).toEqual({ id: "s1", on: false }));
+  fireEvent.click(page.getByRole("switch", { name: "Pause everything" }));
+  await waitFor(() => expect(actions.at(-1)).toMatchObject({ paused: true, dailyLimit: 10 }));
+
+  fireEvent.click(page.getByText(/^Weekdays at 0?8:30/));
+  fireEvent.change(await page.findByLabelText("Time"), { target: { value: "09:05" } });
+  fireEvent.click(page.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(actions.at(-1)).toMatchObject({ id: "s1", channelId: "c1", cron: "5 9 * * 1-5" }));
+  page.lifecycle.unmount();
+});
+
+test("a task's page lists its decisions and files", async () => {
+  const page = render("task/k1");
+  await page.findByText("1 decision, 1 file");
+  expect(page.getByText("Skipped buses")).toBeTruthy();
+  page.lifecycle.unmount();
 });

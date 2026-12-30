@@ -1,10 +1,10 @@
-import { useState, type ReactNode } from "react";
+import { Children, useState, type ReactNode } from "react";
 import { ActivityMotion } from "@/components/ui/activity-motion";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { SettingsWithControl } from "@/components/ui/settings-section";
+import { SettingsRowList, SettingsWithControl } from "@/components/ui/settings-section";
 import { cn } from "@/lib/utils";
 
 /** bb's touch sizes are 36 to 40 px. Phones are this plugin's main use, so go to 44. */
@@ -107,6 +107,24 @@ export function Spinner({ label }: { label: string }) {
       role="img"
       aria-label={label}
     />
+  );
+}
+
+export function Switch({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-label={label}
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className={cn(
+        "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-150 before:absolute before:-inset-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        checked ? "bg-success" : "bg-foreground/25",
+      )}
+    >
+      <span className={cn("size-4 rounded-full bg-white shadow-sm motion-safe:transition-transform", checked && "translate-x-4")} />
+    </button>
   );
 }
 
@@ -214,6 +232,16 @@ export function Picker({ label, value, options, onChange, disabled, placeholder 
     </Select>
   );
 }
+
+export const Rows = ({ children }: { children: ReactNode }) => (
+  <SettingsRowList>
+    {Children.toArray(children).map((child, i) => (
+      <div key={i} className="py-3 first:pt-0 last:pb-0">
+        {child}
+      </div>
+    ))}
+  </SettingsRowList>
+);
 
 export function PickerRow({ description, ...picker }: Parameters<typeof Picker>[0] & { description?: string }) {
   return (

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { PERSONAL_PROJECT, type Channel, type Settings, type TaskView } from "./contract";
+import { PERSONAL_PROJECT, type Channel, type Settings, type TaskDetails, type TaskView } from "./contract";
 import type { Store, TaskLink } from "./store";
 
 const trackerTask = z.object({
@@ -24,7 +24,7 @@ type LiveThreads = (threadIds: string[]) => Promise<Map<string, LiveThread>>;
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export const TASK_INSTRUCTIONS = `You are working on one task in the user's Channels workspace. Do all of the work here. Ask the user if you are blocked. When the work meets "Done when", call finish_task with a short summary and links to anything you made, then repeat that summary as your final message. Only the user marks a task done. Do not send, publish, merge, buy or delete anything without the user's approval.`;
+export const TASK_INSTRUCTIONS = `You are working on one task in the user's Channels workspace. Do all of the work here. Ask the user if you are blocked. When the work meets "Done when", call finish_task with a short summary, links to anything you made and the choices you made that the user may want to know about, then repeat that summary as your final message. Only the user marks a task done. Do not send, publish, merge, buy or delete anything without the user's approval.`;
 
 export function environmentFor({ projectId, machineId }: Pick<Settings, "projectId" | "machineId">) {
   if (projectId === PERSONAL_PROJECT)
@@ -183,7 +183,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     });
   }
 
-  async function finish(threadId: string, summary: string) {
+  async function finish(threadId: string, summary: string, decisions: string[]) {
     const link = store.links.byThread(threadId);
     if (!link?.taskId) throw new Error("This chat is not working on a task.");
     const task = await getTask(link.taskId);
@@ -192,7 +192,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
       throw new Error(`The user already marked ${task.key} ${task.status}. Leave it that way.`);
     await mutate("updateTask", { taskId: task.id, status: "in_review", authorName: store.get(link.channelId)!.name });
     // Freeing the key lets the same request be made again later.
-    store.links.set(link.id, { summary, requestKey: `finished:${link.id}` });
+    store.links.set(link.id, { summary, decisions: JSON.stringify(decisions), requestKey: `finished:${link.id}` });
     await tracker("createComment", { taskId: task.id, body: summary, notify: false }, z.unknown()).catch((error) =>
       bb.log.warn(`Result of ${task.key} was saved but not added as a comment: ${message(error)}`),
     );
@@ -222,6 +222,28 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
         updatedAt: tasks[i] ? Date.parse(tasks[i].updatedAt) : link.createdAt,
       };
     });
+  }
+
+  async function details(id: string): Promise<TaskDetails> {
+    const link = store.links.get(id);
+    if (!link) throw new Error("That task no longer exists.");
+    const decisions = z.array(z.string()).catch([]).parse(JSON.parse(link.decisions));
+    if (!link.threadId) return { now: null, decisions, files: [] };
+    const { rows } = await bb.sdk.threads.timeline({ threadId: link.threadId, includeNestedRows: true });
+    const flat = (each: typeof rows): typeof rows => each.flatMap((row) => (row.kind === "turn" ? flat(row.children ?? []) : [row]));
+    const files = new Map<string, boolean>();
+    let now: string | null = null;
+    for (const row of flat(rows)) {
+      if (row.kind !== "work") continue;
+      if (row.workKind === "file-read") files.set(row.path, files.get(row.path) ?? false);
+      if (row.workKind === "file-change") files.set(row.change.path, true);
+      if (row.status !== "pending") continue;
+      if (row.workKind === "file-read") now = `Reading ${row.path}`;
+      else if (row.workKind === "file-change") now = `Editing ${row.change.path}`;
+      else if (row.workKind === "command") now = row.description ?? `Running ${row.command}`;
+      else now = ("presentation" in row && row.presentation?.label.pending) || "Working";
+    }
+    return { now: now && now.slice(0, 200), decisions, files: [...files].map(([path, changed]) => ({ path, changed })).slice(0, 100) };
   }
 
   async function act(id: string, action: "done" | "cancel" | "retry") {
@@ -278,5 +300,5 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     },
   });
 
-  return { create, finish, view, act, moveOrigin };
+  return { create, finish, view, details, act, moveOrigin };
 }

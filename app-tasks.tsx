@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
-import type { ChannelView, rpcContract, TaskView } from "./contract";
+import { ScheduleList, timeOf, useSchedules } from "./app-schedules";
+import type { ChannelView, rpcContract, TaskDetails, TaskView } from "./contract";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -13,7 +14,7 @@ import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { ChatView } from "./chat-view";
-import { APPEAR, Bar, ChannelIcon, GLASS, IconButton, messageOf, Problem, Row, Spinner, TOUCH } from "./ui";
+import { APPEAR, Bar, ChannelIcon, GLASS, IconButton, messageOf, Problem, Row, SectionLabel, Spinner, TOUCH } from "./ui";
 
 // In the order they are listed: what needs the user comes first.
 const STATES: Record<TaskView["state"], string> = {
@@ -79,7 +80,12 @@ function ago(time: number) {
   return minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
 }
 
-const TABS = ["Active", "Resolved"] as const;
+const TABS = ["Today", "All", "Scheduled", "Resolved"] as const;
+const EMPTY = {
+  Today: ["Nothing for today", "Add a task below, or ask for one in the chat."],
+  All: ["Nothing in progress", "Add a task below, or ask for one in the chat."],
+  Resolved: ["Nothing finished yet", "Finished tasks appear here."],
+};
 
 /** One channel's tasks, or everyone's when `channel` is Everything. */
 export function TaskList({ tasks, error, channels, channel, selectedId, adding, header, open }: {
@@ -94,22 +100,29 @@ export function TaskList({ tasks, error, channels, channel, selectedId, adding, 
   header?: string;
   open: (subPath: string) => void;
 }) {
-  const [tab, setTab] = useState<(typeof TABS)[number]>("Active");
+  const [tab, setTab] = useState<(typeof TABS)[number]>("Today");
+  const planned = useSchedules();
   const all = channel.kind === "everything";
   const nameOf = (id: string) => channels.find((c) => c.id === id)?.name;
+  const midnight = new Date().setHours(0, 0, 0, 0);
   const shown = (tasks ?? [])
     .filter((t) => (all || t.channelId === channel.id) && isClosed(t) === (tab === "Resolved"))
-    .sort((a, b) => (tab === "Active" ? ORDER.indexOf(a.state) - ORDER.indexOf(b.state) : 0) || b.updatedAt - a.updatedAt);
+    // Older work that needs nothing and is not running can wait under All.
+    .filter((t) => tab !== "Today" || t.state === "working" || WAITING.includes(t.state) || t.updatedAt >= midnight)
+    .sort((a, b) => (tab !== "Resolved" ? ORDER.indexOf(a.state) - ORDER.indexOf(b.state) : 0) || b.updatedAt - a.updatedAt);
+  const later = planned.proactive?.paused
+    ? []
+    : (planned.schedules ?? []).filter((s) => (all || s.channelId === channel.id) && s.nextRunAt && s.nextRunAt < new Date().setHours(24, 0, 0, 0));
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
       <div className={cn("flex shrink-0 items-center gap-1 px-3", header ?? "pt-3")}>
-        <div className={cn("flex w-full max-w-80 p-0.5", GLASS)}>
+        <div className={cn("flex w-full max-w-96 p-0.5", GLASS)}>
           {TABS.map((each) => (
             <Button
               key={each}
               size="sm"
               variant="ghost"
-              className={cn("h-7 flex-1 rounded-full text-muted-foreground aria-pressed:bg-card aria-pressed:shadow-sm aria-pressed:hover:bg-card dark:aria-pressed:bg-foreground/14 dark:aria-pressed:hover:bg-foreground/14", TOUCH)}
+              className={cn("h-7 min-w-0 flex-1 rounded-full px-1 text-muted-foreground dark:text-foreground/85 aria-pressed:bg-card aria-pressed:shadow-sm aria-pressed:hover:bg-card dark:aria-pressed:bg-foreground/14 dark:aria-pressed:hover:bg-foreground/14", TOUCH)}
               aria-pressed={tab === each}
               onClick={() => setTab(each)}
             >
@@ -119,45 +132,65 @@ export function TaskList({ tasks, error, channels, channel, selectedId, adding, 
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        {error && <Problem>{error}</Problem>}
-        {!tasks && !error && <ListLoadingPlaceholder label="Loading tasks" />}
-        {tasks && !error && shown.length === 0 && (
-          <div className="mx-auto flex max-w-64 flex-col items-center gap-1 py-12 text-center text-sm">
-            <ChannelIcon channel={{ icon: tab === "Active" ? "ListTodo" : "CircleCheck", color: channel.color }} className="mb-3 size-14" />
-            <p className="font-medium">{tab === "Active" ? "Nothing in progress" : "Nothing finished yet"}</p>
-            <p className="text-muted-foreground">
-              {tab === "Active" ? "Add a task below, or ask for one in the chat." : "Finished tasks appear here."}
-            </p>
-          </div>
-        )}
-        <ul className="space-y-1">
-          {shown.map((task) => {
-            const note = [all && nameOf(task.channelId), task.error ?? task.summary].filter(Boolean).join(" \u00b7 ");
-            return (
-              <li key={task.id} className={APPEAR}>
-                <Row active={task.id === selectedId} onClick={() => open(`task/${task.id}`)}>
-                  <span className="flex h-5 items-center self-start">
-                    <StateIcon state={task.state} />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex gap-2">
-                      <span className="line-clamp-2 min-w-0 flex-1">{task.title}</span>
-                      <time dateTime={new Date(task.updatedAt).toISOString()} className="shrink-0 text-xs leading-5 text-muted-foreground">
-                        {ago(task.updatedAt)}
+        {tab === "Scheduled" ? (
+          <ScheduleList channels={channels} channel={channel} state={planned} />
+        ) : (
+          <>
+            {error && <Problem>{error}</Problem>}
+            {!tasks && !error && <ListLoadingPlaceholder label="Loading tasks" />}
+            {tasks && !error && shown.length === 0 && !(tab === "Today" && later.length) && (
+              <div className="mx-auto flex max-w-64 flex-col items-center gap-1 py-12 text-center text-sm">
+                <ChannelIcon channel={{ icon: tab === "Resolved" ? "CircleCheck" : "ListTodo", color: channel.color }} className="mb-3 size-14" />
+                <p className="font-medium">{EMPTY[tab][0]}</p>
+                <p className="text-muted-foreground">{EMPTY[tab][1]}</p>
+              </div>
+            )}
+            <ul className="space-y-1">
+              {shown.map((task) => {
+                const note = [all && nameOf(task.channelId), task.error ?? task.summary].filter(Boolean).join(" \u00b7 ");
+                return (
+                  <li key={task.id} className={APPEAR}>
+                    <Row active={task.id === selectedId} onClick={() => open(`task/${task.id}`)}>
+                      <span className="flex h-5 items-center self-start">
+                        <StateIcon state={task.state} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex gap-2">
+                          <span className="line-clamp-2 min-w-0 flex-1">{task.title}</span>
+                          <time dateTime={new Date(task.updatedAt).toISOString()} className="shrink-0 text-xs leading-5 text-muted-foreground">
+                            {ago(task.updatedAt)}
+                          </time>
+                        </span>
+                        <span className="block truncate text-xs text-muted-foreground">
+                          <span className={TONE[task.state]}>{STATES[task.state]}</span>
+                          {note && ` \u00b7 ${note}`}
+                        </span>
+                      </span>
+                    </Row>
+                  </li>
+                );
+              })}
+            </ul>
+            {tab === "Today" && later.length > 0 && (
+              <div className="pt-4">
+                <SectionLabel>Later today</SectionLabel>
+                <ul>
+                  {later.map((s) => (
+                    <li key={s.id} className="flex gap-2 px-2 py-1.5 text-sm">
+                      <Icon name="Calendar" aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate">{s.title}</span>
+                      <time dateTime={new Date(s.nextRunAt!).toISOString()} className="shrink-0 text-xs leading-5 text-muted-foreground">
+                        {timeOf(s.nextRunAt!)}
                       </time>
-                    </span>
-                    <span className="block truncate text-xs text-muted-foreground">
-                      <span className={TONE[task.state]}>{STATES[task.state]}</span>
-                      {note && ` \u00b7 ${note}`}
-                    </span>
-                  </span>
-                </Row>
-              </li>
-            );
-          })}
-        </ul>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
+        )}
       </div>
-      {!channel.archived && <AddTask channel={channel} focus={adding} />}
+      {!channel.archived && tab !== "Scheduled" && <AddTask channel={channel} focus={adding} />}
     </div>
   );
 }
@@ -207,6 +240,57 @@ function AddTask({ channel, focus }: { channel: ChannelView; focus?: boolean }) 
         )}
       </div>
     </form>
+  );
+}
+
+/** What the agent is doing, chose and touched. Draws nothing until there is something to show. */
+function Details({ task }: { task: TaskView }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [details, setDetails] = useState<TaskDetails | null>(null);
+  const load = useCallback(() => void rpc.call("task_details", { id: task.id }).then(setDetails, () => {}), [rpc, task.id]);
+  const working = task.state === "working";
+  useEffect(load, [load, task.state, task.updatedAt]);
+  // The steps of a running turn send no signal.
+  useEffect(() => {
+    if (!working) return;
+    const timer = setInterval(load, 4000);
+    return () => clearInterval(timer);
+  }, [load, working]);
+  if (!details) return null;
+  const { decisions, files } = details;
+  const now = working ? details.now : null;
+  if (!now && !decisions.length && !files.length) return null;
+  const count = (n: number, one: string) => n > 0 && `${n} ${one}${n === 1 ? "" : "s"}`;
+  return (
+    <details className="group/details mx-3 shrink-0 rounded-xl border border-border bg-card text-sm @3xl:mx-4">
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-3 py-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0 flex-1 truncate text-muted-foreground">
+          {now ?? [count(decisions.length, "decision"), count(files.length, "file")].filter(Boolean).join(", ")}
+        </span>
+        <Icon name="ChevronDown" className="size-4 shrink-0 text-muted-foreground group-open/details:rotate-180 motion-safe:transition-transform" />
+      </summary>
+      <div className="max-h-64 space-y-3 overflow-y-auto px-1 pb-3 pt-1">
+        {decisions.length > 0 && (
+          <div>
+            <SectionLabel>Decisions</SectionLabel>
+            <ul className="list-disc space-y-1 pl-6 pr-2">{decisions.map((each) => <li key={each}>{each}</li>)}</ul>
+          </div>
+        )}
+        {files.length > 0 && (
+          <div>
+            <SectionLabel>Files</SectionLabel>
+            <ul className="space-y-1 px-2">
+              {files.map(({ path, changed }) => (
+                <li key={path} className="flex gap-2">
+                  <span className="min-w-0 flex-1 break-all font-mono text-xs leading-5">{path}</span>
+                  <span className="shrink-0 text-xs leading-5 text-muted-foreground">{changed ? "Changed" : "Read"}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </details>
   );
 }
 
@@ -275,6 +359,7 @@ export function TaskPage({ task, onBack, extra, refetch }: { task: TaskView; onB
           )}
         </Bar>
       )}
+      <Details task={task} />
       {task.threadId ? (
         <ChatView threadId={task.threadId} />
       ) : (
