@@ -53,6 +53,8 @@ const MIGRATIONS = [
   `ALTER TABLE channels ADD COLUMN summary_updated_at INTEGER`,
   `ALTER TABLE channels ADD COLUMN summary_tried_at INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE channels ADD COLUMN active_at INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE channels ADD COLUMN icon TEXT NOT NULL DEFAULT 'MessageSquare'`,
+  `UPDATE channels SET icon = 'Layers', color = CASE color WHEN '#6b7280' THEN '#d9693f' ELSE color END WHERE id = 'everything'`,
 ];
 
 /** Raise this when instructions or tools change, so older chats offer a fresh start. */
@@ -90,7 +92,7 @@ export type TaskLink = {
   closed: boolean;
 };
 
-const COLUMNS = `id, kind, name, purpose, color, provider_id AS providerId, model,
+const COLUMNS = `id, kind, name, purpose, color, icon, provider_id AS providerId, model,
   reasoning_level AS reasoningLevel, permission_mode AS permissionMode,
   bb_project_id AS projectId, machine_id AS machineId, thread_id AS threadId,
   archived_at IS NOT NULL AS archived, summary, summary_updated_at AS summaryUpdatedAt`;
@@ -116,7 +118,7 @@ export function openStore(storage: BbPluginApi["storage"]) {
   const update = (id: string, s: Settings) =>
     db
       .prepare(
-        `UPDATE channels SET name = @name, purpose = @purpose, color = @color, provider_id = @providerId,
+        `UPDATE channels SET name = @name, purpose = @purpose, color = @color, icon = @icon, provider_id = @providerId,
          model = @model, reasoning_level = @reasoningLevel, permission_mode = @permissionMode,
          bb_project_id = @projectId, machine_id = @machineId WHERE id = @id`,
       )

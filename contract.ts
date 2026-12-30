@@ -1,5 +1,6 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { CHANNEL_ICONS } from "./icons";
 
 export const PERSONAL_PROJECT = "proj_personal";
 
@@ -7,6 +8,7 @@ export const settingsSchema = z.object({
   name: z.string().trim().min(1).max(60),
   purpose: z.string().trim().max(2000),
   color: z.string().regex(/^#[0-9a-f]{6}$/i),
+  icon: z.enum(CHANNEL_ICONS),
   providerId: z.string().min(1),
   model: z.string().min(1),
   reasoningLevel: z.string().min(1),

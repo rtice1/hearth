@@ -12,6 +12,7 @@ const settings: Settings = {
   name: "Travel",
   purpose: "Plan trips",
   color: "#3b82f6",
+  icon: "Globe",
   providerId: "claude-code",
   model: "sonnet",
   reasoningLevel: "medium",
@@ -278,9 +279,9 @@ test("Everything is briefed on the workspace and can create a channel like itsel
   const t = await setup();
   const main = await t.startEverything();
   expect(await t.instructions({ channelId: "everything" })).toMatch(/create_channel/);
-  await t.tool("create_channel", { name: "bb plugins", purpose: "Build bb plugins" }, main);
+  await t.tool("create_channel", { name: "bb plugins", purpose: "Build bb plugins", icon: "Code" }, main);
   expect((await t.channels())[1]).toMatchObject({
-    name: "bb plugins", purpose: "Build bb plugins", providerId: "claude-code", model: "sonnet", status: "idle",
+    name: "bb plugins", purpose: "Build bb plugins", icon: "Code", providerId: "claude-code", model: "sonnet", status: "idle",
   });
   expect(await t.tool("list_channels", {}, main)).toContain("Build bb plugins");
   // A repeated call must not make a second one.
