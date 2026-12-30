@@ -194,3 +194,20 @@ test("a channel can be moved to a new group, and a new one starts in the group i
   await waitFor(() => expect(saved[0]).toMatchObject({ group: "Trips", settings: { name: "Maps" } }));
   form.lifecycle.unmount();
 });
+
+test("keyboard commands follow the channel that is open", async () => {
+  const run = (id: string) => {
+    const went: string[] = [];
+    void app.commands.find((c) => c.id === id)!.run({ navigate: { toPluginPanel: (_: string, o: any) => went.push(o.subPath) } } as any);
+    return went;
+  };
+  expect(run("next")).toEqual([""]);
+  const page = render("c1");
+  await page.findByRole("heading", { name: "Travel" });
+  expect([run("next"), run("previous"), run("toggle-tasks"), run("go-2")]).toEqual([["c2"], ["everything"], ["tasks/c1"], ["c2"]]);
+  page.lifecycle.unmount();
+  const list = render("tasks/c1/add");
+  expect(await list.findByRole("textbox", { name: "Add a task" })).toBe(document.activeElement);
+  expect(run("toggle-tasks")).toEqual(["c1"]);
+  list.lifecycle.unmount();
+});

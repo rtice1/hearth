@@ -8,13 +8,12 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { EmptyStatePanel } from "@/components/ui/empty-state";
 import { ListLoadingPlaceholder } from "@/components/ui/list-loading-placeholder";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { ChatView } from "./chat-view";
-import { Bar, IconButton, messageOf, Problem, Row, Spinner, TOUCH } from "./ui";
+import { APPEAR, Bar, IconButton, messageOf, Problem, Row, Spinner, TOUCH } from "./ui";
 
 // In the order they are listed: what needs the user comes first.
 const STATES: Record<TaskView["state"], string> = {
@@ -51,8 +50,8 @@ export function useTasks(subPath: string) {
 }
 
 const TONE: Partial<Record<TaskView["state"], string>> = {
-  "needs-input": "text-attention",
-  review: "text-success",
+  "needs-input": "text-warning-text",
+  review: "text-success-foreground",
   failed: "text-destructive-text",
 };
 // Rings, like a progress circle: nearly closed when it is ready, dotted when nothing is happening.
@@ -83,12 +82,16 @@ function ago(time: number) {
 const TABS = ["Active", "Resolved"] as const;
 
 /** One channel's tasks, or everyone's when `channel` is Everything. */
-export function TaskList({ tasks, error, channels, channel, selectedId, open }: {
+export function TaskList({ tasks, error, channels, channel, selectedId, adding, header, open }: {
   tasks: TaskView[] | null;
   error: string | null;
   channels: ChannelView[];
   channel: ChannelView;
   selectedId?: string;
+  /** Start with the cursor in the Add a task box. */
+  adding?: boolean;
+  /** Extra classes for the row of tabs, which is the panel's header beside a chat. */
+  header?: string;
   open: (subPath: string) => void;
 }) {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Active");
@@ -99,7 +102,7 @@ export function TaskList({ tasks, error, channels, channel, selectedId, open }: 
     .sort((a, b) => (tab === "Active" ? ORDER.indexOf(a.state) - ORDER.indexOf(b.state) : 0) || b.updatedAt - a.updatedAt);
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
-      <div className="flex gap-1 px-3 pt-3">
+      <div className={cn("flex shrink-0 items-center gap-1 px-3", header ?? "pt-3")}>
         {TABS.map((each) => (
           <Button key={each} size="sm" variant="ghost" className={cn("rounded-full", TOUCH)} aria-pressed={tab === each} onClick={() => setTab(each)}>
             {each}
@@ -110,15 +113,19 @@ export function TaskList({ tasks, error, channels, channel, selectedId, open }: 
         {error && <Problem>{error}</Problem>}
         {!tasks && !error && <ListLoadingPlaceholder label="Loading tasks" />}
         {tasks && !error && shown.length === 0 && (
-          <EmptyStatePanel>
-            {tab === "Active" ? "Nothing in progress. Add a task below, or ask for one in the chat." : "Finished tasks appear here."}
-          </EmptyStatePanel>
+          <div className="mx-auto flex max-w-64 flex-col items-center gap-1 py-12 text-center text-sm">
+            <Icon name={tab === "Active" ? "ListTodo" : "CircleCheck"} aria-hidden="true" className="mb-2 size-7 text-subtle-foreground" />
+            <p className="font-medium">{tab === "Active" ? "Nothing in progress" : "Nothing finished yet"}</p>
+            <p className="text-muted-foreground">
+              {tab === "Active" ? "Add a task below, or ask for one in the chat." : "Finished tasks appear here."}
+            </p>
+          </div>
         )}
         <ul className="space-y-1">
           {shown.map((task) => {
             const note = [all && nameOf(task.channelId), task.error ?? task.summary].filter(Boolean).join(" \u00b7 ");
             return (
-              <li key={task.id}>
+              <li key={task.id} className={APPEAR}>
                 <Row active={task.id === selectedId} onClick={() => open(`task/${task.id}`)}>
                   <span className="flex h-5 items-center self-start">
                     <StateIcon state={task.state} />
@@ -141,12 +148,12 @@ export function TaskList({ tasks, error, channels, channel, selectedId, open }: 
           })}
         </ul>
       </div>
-      {!channel.archived && <AddTask channel={channel} />}
+      {!channel.archived && <AddTask channel={channel} focus={adding} />}
     </div>
   );
 }
 
-function AddTask({ channel }: { channel: ChannelView }) {
+function AddTask({ channel, focus }: { channel: ChannelView; focus?: boolean }) {
   const rpc = useRpc<typeof rpcContract>();
   const [text, setText] = useState("");
   const [pending, setPending] = useState(false);
@@ -176,8 +183,10 @@ function AddTask({ channel }: { channel: ChannelView }) {
       <div className="relative">
         <Input
           aria-label="Add a task"
+          data-channels-add-task=""
+          autoFocus={focus}
           placeholder="Add a task"
-          className="h-11 rounded-full pl-4 pr-12"
+          className="h-11 rounded-full bg-card pl-4 pr-12"
           value={text}
           maxLength={20000}
           onChange={(e) => setText(e.target.value)}
@@ -213,7 +222,7 @@ export function TaskPage({ task, onBack, extra, refetch }: { task: TaskView; onB
   const problem = error ?? task.error;
   return (
     <>
-      <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border px-2 @3xl:px-4">
+      <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border-seam px-2 @3xl:px-4">
         <IconButton icon="ChevronLeft" label="Back" onClick={onBack} />
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-medium">{task.title}</h2>

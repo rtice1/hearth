@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type DragEvent, type ReactNode } from "react";
 import { useBbNavigate, useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,9 +11,10 @@ import {
 import { Icon } from "@/components/ui/icon";
 import { ListLoadingPlaceholder } from "@/components/ui/list-loading-placeholder";
 import { cn } from "@/lib/utils";
+import { usePointerCoarse } from "@/components/ui/hooks/use-pointer-coarse";
 import { useTasks } from "./app-tasks";
 import type { ChannelView, rpcContract } from "./contract";
-import { ChannelIcon, Count, IconButton, messageOf, NameForm, Problem, Row, Spinner } from "./ui";
+import { APPEAR, ChannelIcon, Count, IconButton, messageOf, NameForm, Problem, Row, Spinner } from "./ui";
 
 export const PANEL = "channels";
 export const NEW = "new";
@@ -61,8 +62,14 @@ function Status({ channel, selected }: { channel: ChannelView; selected: boolean
   );
 }
 
+/** Channels in the order they are listed. */
+export const inOrder = (channels: ChannelView[]) =>
+  [null, ...groupsOf(channels)].flatMap((group) => channels.filter((c) => !c.archived && c.group === group));
+
 const COLLAPSED = "channels:collapsed";
 export const groupsOf = (channels: ChannelView[]) => [...new Set(channels.filter((c) => !c.archived).flatMap((c) => c.group ?? []))];
+
+type Place = { group: string | null; before: string | null };
 
 function GroupHeader({ name, open, badge, onToggle, onAdd, refetch }: {
   name: string;
@@ -101,9 +108,9 @@ function GroupHeader({ name, open, badge, onToggle, onAdd, refetch }: {
           onClick={onToggle}
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:pointer-coarse:min-h-11"
         >
-          <Icon name="Folder" className="size-5 shrink-0 p-0.5 text-muted-foreground" />
+          <Icon name="Folder" className="size-6 shrink-0 p-1 text-muted-foreground" />
           <span className="truncate font-medium">{name}</span>
-          <Icon name="ChevronDown" className={cn("size-4 shrink-0 text-muted-foreground", !open && "-rotate-90")} />
+          <Icon name="ChevronDown" className={cn("size-4 shrink-0 text-muted-foreground motion-safe:transition-transform", !open && "-rotate-90")} />
           <span className="flex-1" />
           {!open && badge}
         </button>
@@ -134,6 +141,11 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
   const { channels, error, refetch } = useChannels(subPath);
   const [collapsed, setCollapsed] = useState<string[]>(() => JSON.parse(localStorage.getItem(COLLAPSED) ?? "[]"));
   const { waiting } = useTasks(subPath);
+  const rpc = useRpc<typeof rpcContract>();
+  const coarse = usePointerCoarse();
+  const [dragged, setDragged] = useState<string | null>(null);
+  const [target, setTarget] = useState<Place | null>(null);
+  const [dropError, setDropError] = useState<string | null>(null);
   const [id = "", view] = subPath.split("/");
   const open = (next: string) => navigate.toPluginPanel(PANEL, { subPath: next });
   if (!channels) return error ? <Problem>{error}</Problem> : <ListLoadingPlaceholder label="Loading channels" />;
@@ -149,7 +161,7 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
     const selected = channel.id === selectedId;
     return (
       <Row active={selected} onClick={() => open(channel.id)}>
-        <ChannelIcon channel={channel} className="size-5" />
+        <ChannelIcon channel={channel} />
         <span className="min-w-0 flex-1" title={about}>
           <span className={cn("block truncate font-medium", !selected && !main && channel.status !== "unread" && "md:text-muted-foreground")}>
             {channel.name}
@@ -163,13 +175,53 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
   };
   const live = channels.filter((c) => c.kind === "channel" && !c.archived);
   const archived = channels.filter((c) => c.archived);
+  /** Lets a dragged channel be dropped on an element. Touch screens use the channel's menu instead. */
+  const drop = (find: (event: DragEvent) => Place) => ({
+    onDragOver(event: DragEvent) {
+      if (!dragged) return;
+      event.preventDefault();
+      const next = find(event);
+      if (next.group !== target?.group || next.before !== target.before) setTarget(next);
+    },
+    onDrop(event: DragEvent) {
+      event.preventDefault();
+      const to = find(event);
+      if (dragged && to.before !== dragged)
+        rpc.call("place", { id: dragged, ...to }).then(refetch, (cause) => setDropError(messageOf(cause)));
+      stop();
+    },
+  });
+  const stop = () => {
+    setDragged(null);
+    setTarget(null);
+  };
+  const lands = (group: string | null, before: string | null) => dragged && target?.group === group && target.before === before;
+  const LINE = "absolute left-7.5 right-0 h-0.5 rounded-full bg-primary";
   const branch = (items: ChannelView[]) =>
-    items.map((c) => (
-      <li key={c.id} className="relative pl-7.5">
-        <span aria-hidden="true" className="absolute left-4 top-0 h-1/2 w-3 rounded-bl-lg border-b border-l border-border" />
+    items.map((c, i) => (
+      <li
+        key={c.id}
+        className={cn("relative pl-7.5", APPEAR, dragged === c.id && "opacity-40")}
+        draggable={!coarse}
+        onDragStart={(event) => {
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/plain", c.name);
+          setDropError(null);
+          setDragged(c.id);
+        }}
+        onDragEnd={stop}
+        {...drop((event) => {
+          const box = event.currentTarget.getBoundingClientRect();
+          return { group: c.group, before: event.clientY < box.top + box.height / 2 ? c.id : (items[i + 1]?.id ?? null) };
+        })}
+      >
+        {lands(c.group, c.id) && <span aria-hidden="true" className={cn(LINE, "-top-0.75")} />}
+        <span aria-hidden="true" className="absolute left-4.5 top-0 h-1/2 w-2.5 rounded-bl-lg border-b border-l border-border" />
         {row(c)}
+        {i === items.length - 1 && lands(c.group, null) && <span aria-hidden="true" className={cn(LINE, "-bottom-0.75")} />}
       </li>
     ));
+  const loose = live.filter((c) => !c.group);
   const toggle = (group: string) => {
     const next = collapsed.includes(group) ? collapsed.filter((g) => g !== group) : [...collapsed, group];
     localStorage.setItem(COLLAPSED, JSON.stringify(next));
@@ -177,12 +229,13 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
   };
   return (
     <nav aria-label="Channels" className="h-full space-y-1 overflow-y-auto p-2">
-      {error && <Problem>{error}</Problem>}
+      {(error ?? dropError) && <Problem>{error ?? dropError}</Problem>}
       {channels.filter((c) => c.kind === "everything").map((c) => (
-        <div key={c.id}>{row(c)}</div>
+        // Dropping here takes a channel out of its group.
+        <div key={c.id} {...drop(() => ({ group: null, before: loose[0]?.id ?? null }))}>{row(c)}</div>
       ))}
       <ul className="space-y-1">
-        {branch(live.filter((c) => !c.group))}
+        {branch(loose)}
         {groupsOf(live).map((group) => {
           const members = live.filter((c) => c.group === group);
           const shown = !collapsed.includes(group);
@@ -191,39 +244,41 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
           const news = hidden.find(isBlocked) ?? hidden.find((c) => c.status === "unread");
           return (
             <li key={group} className="pt-2">
-              <GroupHeader
-                name={group}
-                open={shown}
-                badge={
-                  <>
-                    {news && <Status channel={news} selected={false} />}
-                    {count(waiting.filter((t) => hidden.some((c) => c.id === t.channelId)))}
-                  </>
-                }
-                onToggle={() => toggle(group)}
-                onAdd={() => open(`${NEW}/${members[0]!.id}`)}
-                refetch={refetch}
-              />
+              <div className={cn("rounded-lg", lands(group, null) && "ring-1 ring-primary")} {...drop(() => ({ group, before: null }))}>
+                <GroupHeader
+                  name={group}
+                  open={shown}
+                  badge={
+                    <>
+                      {news && <Status channel={news} selected={false} />}
+                      {count(waiting.filter((t) => hidden.some((c) => c.id === t.channelId)))}
+                    </>
+                  }
+                  onToggle={() => toggle(group)}
+                  onAdd={() => open(`${NEW}/${members[0]!.id}`)}
+                  refetch={refetch}
+                />
+              </div>
               <ul className="space-y-1 pt-1">{branch(members.filter((c) => !hidden.includes(c)))}</ul>
             </li>
           );
         })}
         <li className="pl-7.5">
           <Row active={selectedId === NEW} onClick={() => open(NEW)}>
-            <Icon name="Plus" className="size-5 shrink-0 p-0.5 text-muted-foreground" />
+            <Icon name="Plus" className="size-6 shrink-0 p-1 text-muted-foreground" />
             <span className="md:text-muted-foreground">New channel</span>
           </Row>
         </li>
       </ul>
       <Row active={selectedId === "tasks" && (!view || view === "everything")} onClick={() => open("tasks")}>
-        <Icon name="ListTodo" className="size-5 shrink-0 p-0.5 text-muted-foreground" />
+        <Icon name="ListTodo" className="size-6 shrink-0 p-1 text-muted-foreground" />
         <span className="flex-1">All tasks</span>
         {count(waiting)}
       </Row>
       {archived.length > 0 && (
         <details>
           <summary className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-state-hover max-md:pointer-coarse:min-h-11">
-            <Icon name="Archive" className="size-5 shrink-0 p-0.5 text-muted-foreground" />
+            <Icon name="Archive" className="size-6 shrink-0 p-1 text-muted-foreground" />
             Archived ({archived.length})
           </summary>
           <ul className="space-y-1 pl-7.5">
