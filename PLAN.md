@@ -210,6 +210,29 @@ On wide screens, show the channel list beside the chat. Get providers and models
 ### Later, only if I ask
 Replacing bb's sidebar with the channel list (experimental API), a morning brief using Automations, a browser on the server, email and calendar with approvals, automatic pull request fixes.
 
+### Future work (noted 2026-12-30)
+The channel list, morning brief and automatic pull request fixes named above have been built since. This is what is open now, most useful first.
+
+**Worth building**
+1. **Change a running task from its channel.** The channel's agent has no tool to pass a change on to a task that is already running. Today that only works in the task's own chat.
+2. **A repeatable live check.** Lost task results and archived task chats passed the automated tests and only showed up in a real bb. Add a script that starts a throwaway bb, runs one task from Everything to its result, updates a chat and follows up on the task, with Claude and Pi. Run it before each bb upgrade.
+3. **Change a channel's purpose without a new chat.** The way chats update themselves can probably do this. A new agent or permission mode would still need a new chat.
+4. **Clean up hidden copies.** Each update of a Claude chat leaves the old copy hidden in bb, and nothing removes it. Deleting chats needs my approval first.
+
+**Never tried for real**
+- Opening or merging a pull request from Hearth, Auto-fix pushing a fix, "Fix selected" with real review findings
+- Signing in to a connector
+- Whether alerts arrive, and the daily brief over several days
+- Anything on a real iPhone
+
+**Known limits**
+- Following up on a task from before a Claude chat's update costs one short extra reply.
+- Unsent text on another device does not hold an update back.
+- Hiding "Forked from" and the chat bubbles depend on how bb builds its page. A bb update can undo them, and nothing else breaks.
+
+**Waiting on me**
+- Email and calendar, the Mac Mini, a license, and whether the repo stays public
+
 ---
 
 ## 6. Testing
