@@ -34,14 +34,15 @@ export function useTasks(subPath: string) {
   const rpc = useRpc<typeof rpcContract>();
   const [tasks, setTasks] = useState<TaskView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const also = subPath.startsWith("task/") ? subPath.slice(5) : null;
   const refetch = useCallback(async () => {
     try {
-      setTasks((await rpc.call("tasks", null)).tasks);
+      setTasks((await rpc.call("tasks", also ? { also } : null)).tasks);
       setError(null);
     } catch (cause) {
       setError(messageOf(cause));
     }
-  }, [rpc]);
+  }, [rpc, also]);
   const connection = useRealtimeConnectionState();
   // Tasks edited in bb's own tracker send no signal, so opening a page also refetches.
   useEffect(() => void refetch(), [refetch, connection, subPath]);
@@ -73,7 +74,7 @@ function StateIcon({ state }: { state: TaskView["state"] }) {
   return <Icon name={ICON[state]!} aria-hidden="true" className={cn("size-4 shrink-0", TONE[state] ?? "text-muted-foreground")} />;
 }
 
-function ago(time: number) {
+export function ago(time: number) {
   const minutes = Math.floor((Date.now() - time) / 60_000);
   if (minutes < 1) return "now";
   if (minutes < 60) return `${minutes}m`;

@@ -21,6 +21,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ChannelsSidebar, groupsOf, inOrder, isBlocked, NEW, PANEL, useChannels } from "./app-sidebar";
 import { cn } from "@/lib/utils";
 import { ProactiveSettings } from "./app-schedules";
+import { ItemPage, LibraryPage, useLibrary } from "./app-library";
 import { TaskList, TaskPage, useTasks } from "./app-tasks";
 import { ChatView } from "./chat-view";
 import { page, registerCommands } from "./commands";
@@ -524,21 +525,22 @@ function ChannelMenu({ channel, groups, openSettings, onNewGroup, onError, refet
   );
 }
 
-/** Switches between a channel's chat and its tasks where there is no room for both. Hidden while a phone's keyboard is up. */
-function TabBar({ tab, waiting, open }: { tab: "chat" | "tasks"; waiting: number; open: (tab: "chat" | "tasks") => void }) {
+/** Switches between a channel's chat, tasks and files where there is no room for both. Hidden while a phone's keyboard is up. */
+type Tab = "chat" | "tasks" | "library";
+function TabBar({ tab, waiting, open }: { tab: Tab; waiting: number; open: (tab: Tab) => void }) {
   return (
     <nav
-      aria-label="Chat and tasks"
+      aria-label="Chat, tasks and library"
       className="flex shrink-0 justify-center pb-2 pt-1 pointer-coarse:group-has-[:is(input,textarea,[contenteditable=true]):focus]/page:hidden @4xl:hidden"
     >
       <div className="flex gap-1 rounded-full border border-border bg-card p-1 shadow-lg">
-        {([["chat", "MessageSquare", "Chat"], ["tasks", "ListTodo", "Tasks"]] as const).map(([each, icon, label]) => (
+        {([["chat", "MessageSquare", "Chat"], ["tasks", "ListTodo", "Tasks"], ["library", "Folder", "Library"]] as const).map(([each, icon, label]) => (
           <button
             key={each}
             type="button"
             aria-current={tab === each ? "page" : undefined}
             className={cn(
-              "flex h-11 min-w-24 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              "flex h-11 min-w-22 cursor-pointer items-center justify-center gap-2 rounded-full px-3 text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
               tab === each ? "bg-foreground/10 text-foreground" : "text-muted-foreground hover:bg-state-hover",
             )}
             onClick={() => open(each)}
@@ -553,11 +555,12 @@ function TabBar({ tab, waiting, open }: { tab: "chat" | "tasks"; waiting: number
   );
 }
 
-/** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "new", "new/<id of a channel in the same group>", "tasks", "tasks/<channel id>", "tasks/<channel id>/add", "task/<id>". */
+/** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "new", "new/<id of a channel in the same group>", "tasks", "tasks/<channel id>", "tasks/<channel id>/add", "task/<id>", "library", "library/<channel id>", "item/<id>", "search". */
 function ChannelsPanel({ subPath }: { subPath: string }) {
   const navigate = useBbNavigate();
   const { channels, error, refetch } = useChannels(subPath);
   const tasks = useTasks(subPath);
+  const library = useLibrary();
   const [showTasks, setShowTasks] = useState(() => localStorage.getItem(TASKS_OPEN) !== "no");
   const rpc = useRpc<typeof rpcContract>();
   const [menuError, setMenuError] = useState<string | null>(null);
@@ -575,10 +578,10 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   // For keyboard commands, which run outside React.
   useEffect(() => {
     if (!channels) return;
-    const about = id === "tasks" ? view : id === "task" ? tasks.tasks?.find((t) => t.id === view)?.channelId : id;
+    const about = id === "tasks" || id === "library" ? view : id === "task" ? tasks.tasks?.find((t) => t.id === view)?.channelId : id;
     Object.assign(page, {
       open: true,
-      channelId: channels.find((c) => c.id === about)?.id ?? (id && id !== "tasks" ? null : "everything"),
+      channelId: channels.find((c) => c.id === about)?.id ?? (id && !["tasks", "library", "search"].includes(id) ? null : "everything"),
       onTasks: id === "tasks",
       order: ["everything", ...inOrder(channels.filter((c) => c.kind === "channel")).map((c) => c.id)],
     });
@@ -587,16 +590,20 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   if (!channels || !everything)
     return error ? <div className="p-4"><Problem>{error}</Problem></div> : <ListLoadingPlaceholder label="Loading channels" />;
   const creating = id === NEW;
+  const item = id === "item" ? library.items?.find((f) => f.id === view) : undefined;
+  if (id === "item" && !library.items && !library.error) return <ListLoadingPlaceholder label="Loading file" />;
+  // A file that is gone shows the list instead.
+  const onLibrary = ["library", "search"].includes(id) || (id === "item" && !item);
   const task = id === "task" ? tasks.tasks?.find((t) => t.id === view) : undefined;
   // A task still loading, or gone, shows the list instead.
   const onTasks = id === "tasks" || (id === "task" && !task);
   // An unknown address opens Everything, like an empty one.
-  const channel = channels.find((c) => c.id === (task?.channelId ?? (onTasks ? view : id))) ?? everything;
-  const settings = creating || (!task && !onTasks && view === "settings");
-  const chatting = !settings && !task && !onTasks;
+  const channel = channels.find((c) => c.id === (task?.channelId ?? item?.channelId ?? (onTasks || id === "library" ? view : id))) ?? everything;
+  const settings = creating || (!task && !onTasks && !onLibrary && !item && view === "settings");
+  const chatting = !settings && !task && !onTasks && !onLibrary && !item;
   const all = channel.kind === "everything";
   const newGroup = creating ? channels.find((c) => c.id === view)?.group : undefined;
-  const title = task ? task.title : creating ? (newGroup ? `New channel in ${newGroup}` : "New channel") : onTasks ? (all ? "All tasks" : `${channel.name} tasks`) : channel.name;
+  const title = task ? task.title : item ? item.title : onLibrary ? (all ? "Library" : `${channel.name} library`) : creating ? (newGroup ? `New channel in ${newGroup}` : "New channel") : onTasks ? (all ? "All tasks" : `${channel.name} tasks`) : channel.name;
   const waiting = tasks.waiting.filter((t) => all || t.channelId === channel.id).length;
   const working =
     channel.status === "working" ||
@@ -634,6 +641,8 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
           {!settings && <Beam active={working} />}
           {task ? (
             <TaskPage key={task.id} task={task} onBack={() => back(`tasks/${task.channelId}`)} extra={toggle} refetch={tasks.refetch} />
+          ) : item ? (
+            <ItemPage key={item.id} item={item} channel={channel} open={open} onBack={() => back(`library/${item.channelId}`)} />
           ) : (
             <>
               <header className="flex h-12 shrink-0 items-center gap-2 px-2 @3xl:px-4">
@@ -650,7 +659,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
                     />
                   ) : (
                     <>
-                      {!creating && !(onTasks && all) && <ChannelIcon channel={channel} className="ml-1" />}
+                      {!creating && !((onTasks || onLibrary) && all) && <ChannelIcon channel={channel} className="ml-1" />}
                       <span className="truncate">{title}</span>
                     </>
                   )}
@@ -671,6 +680,8 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
               {(menuError ?? error) && <Bar><Problem>{menuError ?? error}</Problem></Bar>}
               {onTasks ? (
                 list()
+              ) : onLibrary ? (
+                <LibraryPage key={channel.id} library={library} channels={channels} channel={channel} focus={id === "search"} open={open} />
               ) : settings ? (
                 <SettingsForm
                   key={creating ? NEW : channel.id}
@@ -685,9 +696,9 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
               )}
               {!settings && (
                 <TabBar
-                  tab={onTasks ? "tasks" : "chat"}
+                  tab={onTasks ? "tasks" : onLibrary ? "library" : "chat"}
                   waiting={waiting}
-                  open={(tab) => back(tab === "chat" ? channel.id : `tasks/${channel.id}`)}
+                  open={(tab) => back(tab === "chat" ? channel.id : `${tab}/${channel.id}`)}
                 />
               )}
             </>

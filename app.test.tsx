@@ -16,7 +16,8 @@ const task = {
   summary: "Done", error: null, threadId: "thr_9", updatedAt: 1,
 };
 const packing = { ...channel, id: "c2", name: "Packing", status: "unread", group: "Trips" };
-const plan = { id: "s1", channelId: "c1", title: "Check fares", instructions: "Look", cron: "30 8 * * 1-5", on: true, nextRunAt: Date.now() + 1000, last: null };
+const plan = { id: "s1", channelId: "c1", title: "Check fares", instructions: "Look", cron: "30 8 * * 1-5", on: true, nextRunAt: Date.now() + 1000, last: null, itemId: null };
+const item = { id: "f1", taskId: "k1", channelId: "c1", hostId: "h1", path: "/work/my plan.md", title: "Rail plan", type: "document", excerpt: "By train", pinned: false, updatedAt: 1 };
 const actions: unknown[] = [];
 const render = (subPath: string, save?: (input: any) => unknown, component = app.navPanels[0]!.component) =>
   renderSlot({ ...app.navPanels[0]!, component }, { subPath }, {
@@ -25,6 +26,13 @@ const render = (subPath: string, save?: (input: any) => unknown, component = app
       set_group: (input: unknown) => (actions.push(input), null),
       rename_group: (input: unknown) => (actions.push(input), null),
       summary_settings: () => ({ model: { providerId: "claude-code", model: "sonnet" }, error: "Out of credit" }),
+      library: () => ({ items: [item] }),
+      search: ({ query }: { query: string }) => ({ hits: query === "old" ? [
+        { kind: "task", title: "Old plan", note: "", channelId: "c1", to: "task/k9", threadId: null, at: 1 },
+        { kind: "chat", title: "Travel", note: "", channelId: "c1", to: null, threadId: "thr_old", at: 1 },
+      ] : [] }),
+      update_item: (input: unknown) => (actions.push(input), null),
+      ask_item: (input: unknown) => (actions.push(input), null),
       schedules: () => ({ schedules: [plan] }),
       proactive: () => ({ paused: false, brief: { on: false, time: "08:00" }, checkins: { on: false }, quiet: { on: false, from: "22:00", to: "07:00" }, dailyLimit: 10 }),
       set_proactive: (input: unknown) => (actions.push(input), null),
@@ -239,5 +247,26 @@ test("a task's page lists its decisions and files", async () => {
   const page = render("task/k1");
   await page.findByText("1 decision, 1 file");
   expect(page.getByText("Skipped buses")).toBeTruthy();
+  page.lifecycle.unmount();
+});
+
+test("the library opens files and searches everything", async () => {
+  const page = render("library");
+  fireEvent.click(await page.findByRole("button", { name: /Rail plan/ }));
+  expect(JSON.stringify(page.inspection.navigateCalls.at(-1))).toContain("item/f1");
+  fireEvent.change(page.getByRole("searchbox"), { target: { value: "old" } });
+  fireEvent.click(await page.findByText("Old plan"));
+  expect(JSON.stringify(page.inspection.navigateCalls.at(-1))).toContain("task/k9");
+  page.lifecycle.unmount();
+});
+
+test("a file can be pinned and changed from its page", async () => {
+  const page = render("item/f1");
+  fireEvent.click(await page.findByRole("button", { name: "Pin" }));
+  await waitFor(() => expect(actions.at(-1)).toEqual({ id: "f1", title: null, pinned: true }));
+  fireEvent.change(page.getByLabelText("Ask for a change"), { target: { value: "Shorter" } });
+  fireEvent.click(page.getByRole("button", { name: "Send" }));
+  await page.findByText(/^Asked/);
+  expect(actions.at(-1)).toEqual({ id: "f1", text: "Shorter" });
   page.lifecycle.unmount();
 });

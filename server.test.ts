@@ -31,6 +31,8 @@ async function setup() {
   let count = 0;
   const statuses = new Map<string, string>();
   const chats = new Map<string, any[]>();
+  const disk = new Map<string, string>();
+  const found: any[] = [];
   const markRead = vi.fn(async (_args: any): Promise<any> => ({}));
   const archive = vi.fn(async (_args: any): Promise<any> => ({}));
   const metadata = new Map<string, any>();
@@ -81,6 +83,8 @@ async function setup() {
         stop: async () => ({}),
         archive,
         markRead,
+        get: async ({ threadId }: any) => ({ id: threadId, environmentId: "env_1" }),
+        search: async () => ({ active: { results: found }, archived: { results: [] } }),
         timeline: async ({ threadId }: any) => ({ rows: chats.get(threadId) ?? [] }),
         output: async ({ threadId }: any) => ({ output: chats.get(threadId)?.at(-1)?.text ?? null }),
         retry,
@@ -89,6 +93,13 @@ async function setup() {
           (threadIds ?? [...metadata].filter(([, m]) => m.parent === parentThreadId).map(([id]) => id))
             .filter((id: string) => statuses.has(id))
             .map((id: string) => ({ id, status: statuses.get(id), hasPendingInteraction: false, latestAttentionAt: 0, lastReadAt: 1 })),
+      },
+      environments: { get: async () => ({ hostId: "host_1", path: "/work" }) },
+      files: {
+        read: async ({ path, rootPath }: any) => {
+          if (!disk.has(path) || (rootPath && !path.startsWith(`${rootPath}/`))) throw new Error("ENOENT");
+          return { path, content: disk.get(path), contentEncoding: "utf8", sizeBytes: 1, sha256: disk.get(path) };
+        },
       },
       plugins: { callRpc: async (args: any) => args.outputSchema.parse(await callRpc(args)) },
       providers: {
@@ -152,7 +163,7 @@ async function setup() {
   const greet = (threadId: string) =>
     harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: threadId }), lastAssistantText: "Ready" });
   const rows = (threadId: string, all: any[]) => chats.set(threadId, all);
-  return { rows, talk, greet, markRead, summarize, archive, retry, tasks, tracker, callRpc, tool, startEverything, harness, statuses, spawn, update, send, call, channels, find, create, instructions };
+  return { disk, found, rows, talk, greet, markRead, summarize, archive, retry, tasks, tracker, callRpc, tool, startEverything, harness, statuses, spawn, update, send, call, channels, find, create, instructions };
 }
 
 test("starts with one Everything, which cannot be archived", async () => {
@@ -599,7 +610,7 @@ async function withSchedules() {
   });
   const due = (runId: string, automationId = "auto_1"): Promise<string> => t.call("run_schedule", { automationId, runId });
   const plan = (channelId: string) =>
-    t.call("save_schedule", { id: null, channelId, title: "Fares", instructions: "Check fares", cron: "0 8 * * *" });
+    t.call("save_schedule", { id: null, channelId, title: "Fares", instructions: "Check fares", cron: "0 8 * * *", itemId: null });
   const settle = (patch: any) =>
     t.call("set_proactive", { paused: false, brief: { on: false, time: "08:00" }, checkins: { on: false }, quiet: { on: false, from: "22:00", to: "07:00" }, dailyLimit: 10, ...patch });
   return { ...t, jobs, levels, due, plan, settle, tick: () => t.harness.behavior.runSchedule("quiet-hours") };
@@ -739,4 +750,91 @@ test("a task shows its decisions, its files and what it is doing", async () => {
   });
   await t.tool("finish_task", { summary: "Done", decisions: ["Skipped buses"] }, "thr_2");
   expect((await t.call("task_details", { id })).decisions).toEqual(["Skipped buses"]);
+});
+
+const wrote = (path: string) => ({ kind: "work", workKind: "file-change", status: "completed", change: { path, movePath: null } });
+
+/** A channel with one task, whose chat is thr_2. */
+async function withTask(patch: Partial<Settings> = {}) {
+  const t = await withSchedules();
+  const id = await t.create(patch);
+  await t.tool("create_task", { title: "Plan garden", instructions: "Pick plants", done_when: "A plan" }, "thr_1");
+  const goQuiet = async () => {
+    await t.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: "thr_2" }), lastAssistantText: "ok" });
+    await vi.waitFor(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  const items = async () => (await t.call("library", null)).items;
+  return { ...t, id, goQuiet, items };
+}
+
+test("the library collects what a task made, once, and follows its changes", async () => {
+  const t = await withTask();
+  t.disk.set("/work/plan.md", "# Spring garden\n\nPeas and beans");
+  t.disk.set("/work/make.py", "x");
+  t.disk.set("/work/node_modules/a.md", "x");
+  t.rows("thr_2", [{ kind: "turn", children: [wrote("plan.md"), wrote("make.py"), wrote("node_modules/a.md"), wrote("gone.md")] }]);
+  await t.goQuiet();
+  await t.goQuiet();
+  expect(await t.items()).toMatchObject([{ title: "Spring garden", type: "document", path: "/work/plan.md", excerpt: "Peas and beans", channelId: t.id }]);
+
+  const [item] = await t.items();
+  await t.call("update_item", { id: item.id, title: "Garden", pinned: true });
+  t.disk.set("/work/plan.md", "# Other\n\nBeans only");
+  await t.goQuiet();
+  expect(await t.items()).toMatchObject([{ title: "Garden", pinned: true, excerpt: "Beans only" }]);
+  await t.call("remove_item", { id: item.id });
+  t.disk.set("/work/plan.md", "again");
+  await t.goQuiet();
+  expect(await t.items()).toEqual([]);
+});
+
+test("a code channel lists only files handed in from the task's own folder", async () => {
+  const t = await withTask({ projectId: "proj_code" });
+  for (const path of ["/work/README.md", "/work/report.html", "/home/secret.txt"]) t.disk.set(path, "<title>Report</title>");
+  t.rows("thr_2", [wrote("README.md")]);
+  await t.tool("finish_task", { summary: "Done", files: ["report.html", "/home/secret.txt", "../home/secret.txt"] }, "thr_2");
+  await t.goQuiet();
+  expect((await t.items()).map((i: any) => i.title)).toEqual(["Report"]);
+});
+
+test("asking for a change reopens the task, and a refresh does not", async () => {
+  const t = await withTask();
+  t.disk.set("/work/dash.html", "<title>Dash</title>");
+  t.rows("thr_2", [wrote("dash.html")]);
+  await t.tool("finish_task", { summary: "Made it" }, "thr_2");
+  await t.goQuiet();
+  const [task] = (await t.call("tasks", null)).tasks;
+  await t.call("task_action", { id: task.id, action: "done" });
+  const [item] = await t.items();
+
+  expect(await t.tool("create_schedule", { title: "Dash daily", instructions: "New numbers", done_when: "Fresh", cron: "0 8 * * *", file: "nope" }, "thr_1").catch(String)).toContain("It has: Dash");
+  await t.tool("create_schedule", { title: "Dash daily", instructions: "New numbers", done_when: "Fresh", cron: "0 8 * * *", file: "dash" }, "thr_1");
+  expect(await t.due("run_1")).toBe("Refreshing Dash.");
+  expect(t.send.mock.calls.at(-1)![0]).toMatchObject({ threadId: "thr_2", input: [{ text: expect.stringContaining("New numbers") }] });
+  expect(t.tracker.get("t1").status).toBe("done");
+  t.statuses.set("thr_2", "active");
+  expect(await t.due("run_2")).toContain("still open");
+
+  await t.call("ask_item", { id: item.id, text: "Make it blue" });
+  expect(t.tracker.get("t1").status).toBe("in_progress");
+  expect(t.tracker.size).toBe(1);
+  await t.call("remove_item", { id: item.id });
+  expect((await t.call("schedules", null)).schedules).toEqual([]);
+});
+
+test("search finds channels, files, tasks and our own chats by every word", async () => {
+  const t = await withTask({ name: "Garden", purpose: "Plants" });
+  t.disk.set("/work/plan.md", "# Plan\n\nSow 100% peas in March");
+  t.rows("thr_2", [wrote("plan.md")]);
+  await t.goQuiet();
+  const said = (id: string) => ({ thread: { id, latestAttentionAt: 5 }, matches: [{ sourceKind: "assistant_message", text: "peas in march" }] });
+  t.found.push(said("thr_1"), said("thr_other"));
+  const find = async (query: string) => (await t.call("search", { query })).hits.map((h: any) => [h.kind, h.title]);
+  expect(await find("peas march")).toEqual([["file", "Plan"], ["chat", "Garden"]]);
+  expect(await find("garden")).toEqual([["channel", "Garden"], ["task", "Plan garden"], ["chat", "Garden"]]);
+  expect((await find("100%"))[0]).toEqual(["file", "Plan"]);
+  expect((await find("100_")).filter(([kind]: string[]) => kind === "file")).toEqual([]);
+  expect(await find("a")).toEqual([]);
+  expect(await t.tool("search_workspace", { query: "peas" }, "thr_1")).toContain("/work/plan.md");
 });

@@ -275,6 +275,14 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
         <span className="flex-1">All tasks</span>
         {count(waiting)}
       </Row>
+      <Row active={selectedId === "library" || selectedId === "item"} onClick={() => open("library")}>
+        <Icon name="Folder" className="size-6 shrink-0 p-1 text-muted-foreground" />
+        <span className="flex-1">Library</span>
+      </Row>
+      <Row active={selectedId === "search"} onClick={() => open("search")}>
+        <Icon name="Search" className="size-6 shrink-0 p-1 text-muted-foreground" />
+        <span className="flex-1">Search</span>
+      </Row>
       {archived.length > 0 && (
         <details>
           <summary className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-state-hover max-md:pointer-coarse:min-h-11">

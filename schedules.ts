@@ -77,7 +77,7 @@ export function createSchedules(bb: BbPluginApi, store: Store, tasks: ReturnType
     return automations(on ? "resume" : "pause", { automationId: schedule.automationId }, z.unknown());
   };
 
-  type Input = Pick<Schedule, "kind" | "channelId" | "title" | "instructions" | "doneWhen"> & { cron: string };
+  type Input = Pick<Schedule, "kind" | "channelId" | "title" | "instructions" | "doneWhen" | "itemId"> & { cron: string };
   /** Saves a schedule. bb checks the times. A new one is off until it is switched on. */
   async function put(id: string | null, { cron, ...schedule }: Input, name: string): Promise<string> {
     const timed = { name: name.slice(0, 120), trigger: { triggerType: "schedule", cron, timezone: timezone() } };
@@ -104,11 +104,11 @@ export function createSchedules(bb: BbPluginApi, store: Store, tasks: ReturnType
     return schedule;
   };
 
-  function saveTask(id: string | null, channel: Channel, input: { title: string; instructions: string; doneWhen?: string; cron: string }) {
+  function saveTask(id: string | null, channel: Channel, input: { title: string; instructions: string; doneWhen?: string; cron: string; itemId?: string | null }) {
     return inOrder(async () => {
-      const { title, instructions, cron } = input;
+      const { title, instructions, cron, itemId = null } = input;
       const doneWhen = input.doneWhen ?? (id && store.schedules.get(id)?.doneWhen) ?? DONE_WHEN;
-      const saved = await put(id, { kind: "task", channelId: channel.id, title, instructions, doneWhen: doneWhen || DONE_WHEN, cron }, `${channel.name}: ${title}`);
+      const saved = await put(id, { kind: "task", channelId: channel.id, title, instructions, doneWhen: doneWhen || DONE_WHEN, itemId, cron }, `${channel.name}: ${title}`);
       changed();
       return saved;
     });
@@ -121,8 +121,8 @@ export function createSchedules(bb: BbPluginApi, store: Store, tasks: ReturnType
       if (schedule.kind !== "task") return [];
       // It was deleted from bb's own list.
       if (!timed) return store.schedules.remove(schedule.id), [];
-      const { id, channelId, title, instructions } = schedule;
-      return [{ id, channelId, title, instructions, cron: timed.trigger.cron ?? "", on: timed.enabled, nextRunAt: timed.enabled ? timed.nextRunAt : null, last: store.schedules.lastRun(id) }];
+      const { id, channelId, title, instructions, itemId } = schedule;
+      return [{ id, channelId, title, instructions, itemId, cron: timed.trigger.cron ?? "", on: timed.enabled, nextRunAt: timed.enabled ? timed.nextRunAt : null, last: store.schedules.lastRun(id) }];
     });
   }
 
@@ -173,9 +173,18 @@ ${list("Scheduled today", today.map((s) => `- ${new Date(s.nextRunAt!).toTimeStr
     return "Checked in.";
   }
 
-  async function startTask({ channelId, title, instructions, doneWhen }: Schedule) {
+  /** Asks the chat that made a file to bring it up to date. A new task could not reach the file without asking. */
+  async function refreshFile(itemId: string, instructions: string) {
+    const item = store.library.get(itemId);
+    if (!item) throw new Error("The file is no longer in the library.");
+    const text = `This is a scheduled refresh of ${JSON.stringify(item.path)}. ${instructions}\n\nUpdate that same file. Do not call finish_task. When it is done, reply with one short line.`;
+    return (await tasks.say(item.linkId, text, false)) ? `Refreshing ${item.title}.` : null;
+  }
+
+  async function startTask({ channelId, title, instructions, doneWhen, itemId }: Schedule) {
     const channel = store.get(channelId)!;
     if (channel.archived) throw new Error(`${channel.name} is archived.`);
+    if (itemId) return refreshFile(itemId, instructions);
     if (!channel.threadId) throw new Error(`${channel.name} has no chat yet.`);
     const again = () => tasks.create(channel, channel.threadId!, { title, instructions, doneWhen });
     let { link, created } = await again();
@@ -280,7 +289,7 @@ ${list("Scheduled today", today.map((s) => `- ${new Date(s.nextRunAt!).toTimeStr
         if (saved && !timed) store.schedules.remove(saved.id);
         if (!timed && !on) continue;
         if (timed && timed.enabled === on && timed.trigger.cron === cron) continue;
-        const id = await put(timed ? saved.id : null, { kind, channelId: "everything", title, instructions: "", doneWhen: "", cron }, `Channels: ${title}`);
+        const id = await put(timed ? saved.id : null, { kind, channelId: "everything", title, instructions: "", doneWhen: "", itemId: null, cron }, `Channels: ${title}`);
         await switchTo(store.schedules.get(id)!, on);
       }
       await bb.storage.kv.set(SETTINGS, next);

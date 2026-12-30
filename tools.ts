@@ -4,6 +4,7 @@ import { listAgents } from "./agents";
 import { groupName, settingsSchema, type Channel, type ChannelView, type Settings } from "./contract";
 import type { Store } from "./store";
 import type { createSchedules } from "./schedules";
+import type { createLibrary } from "./library";
 import type { createTasks } from "./tasks";
 
 const COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899"];
@@ -13,6 +14,7 @@ type Deps = {
   store: Store;
   tasks: ReturnType<typeof createTasks>;
   schedules: ReturnType<typeof createSchedules>;
+  library: ReturnType<typeof createLibrary>;
   save(input: { id: string | null; settings: Settings; newChat: boolean; group?: string | null }): Promise<{ result: string; id: string | null }>;
   status(channels: Channel[]): Promise<ChannelView["status"][]>;
 };
@@ -20,7 +22,7 @@ type Deps = {
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const names = (items: { name: string }[]) => items.map((item) => item.name).join(", ") || "none";
 
-export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, schedules, status }: Deps) {
+export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, schedules, library, status }: Deps) {
   /** The caller is found by its thread, because thread metadata can be forged. */
   function callerOf(threadId: string): Channel {
     const caller = store.list().find((channel) => channel.threadId === threadId);
@@ -163,6 +165,23 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
   });
 
   bb.agents.registerTool({
+    name: "search_workspace",
+    description: "Find earlier work: channels, chats, tasks and files in the Library that contain every word given.",
+    presentation: { label: { pending: "Searching", completed: "Searched" } },
+    parameters: z.object({ query: z.string().trim().min(2).max(200).describe("A few words that would be in it") }),
+    async execute({ query }, { threadId }) {
+      const caller = callerOf(threadId);
+      const hits = (await library.search(query)).filter((h) => caller.kind === "everything" || h.channelId === caller.id);
+      return JSON.stringify(
+        hits.map(({ kind, title, note, channelId, to, at }) => ({
+          kind, title, note, channel: store.get(channelId)?.name, updated: at && new Date(at).toISOString(),
+          ...(kind === "file" ? { path: store.library.get(to!.slice("item/".length))?.path } : {}),
+        })),
+      );
+    },
+  });
+
+  bb.agents.registerTool({
     name: "create_task",
     description: "Start a piece of real work in its own chat. It reports back here when it finishes.",
     // Antigravity hides unmarked tools behind a search, and starting tasks must not depend on finding this one.
@@ -193,12 +212,16 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
       done_when: z.string().trim().min(1).max(2000),
       cron: z.string().trim().min(1).max(100).describe("When, as five cron fields in the user's own time zone. 0 8 * * 1-5 is weekdays at 8:00."),
       channel: z.string().optional().describe("Channel name. Required in Everything."),
+      file: z.string().optional().describe("Title or path of a file in the Library to keep up to date. Each run then updates that file instead of starting a task."),
     }),
-    async execute({ title, instructions, done_when, cron, channel }, { threadId }) {
+    async execute({ title, instructions, done_when, cron, channel, file }, { threadId }) {
       const target = targetOf(threadId, channel);
+      const files = store.library.list().filter((f) => f.channelId === target.id);
+      const item = file ? files.find((f) => same(f.title, file) || f.path === file || f.path.endsWith(`/${file}`)) : undefined;
+      if (file && !item) throw new Error(`No such file in ${target.name}. It has: ${files.slice(0, 30).map((f) => f.title).join(", ") || "none yet"}.`);
       if ((await schedules.view()).some((s) => s.channelId === target.id && same(s.title, title)))
         throw new Error(`${target.name} already has a schedule named ${title}. The user can change it under Tasks, Scheduled.`);
-      await schedules.saveTask(null, target, { title, instructions, doneWhen: done_when, cron });
+      await schedules.saveTask(null, target, { title, instructions, doneWhen: done_when, cron, itemId: item?.id });
       return `Planned ${JSON.stringify(title)} in ${target.name}. It is off. Tell the user to switch it on under Tasks, Scheduled.${
         target.permissionMode === "full" ? ` Also tell them that ${target.name}'s agent has full access and will not ask before running commands, even when nobody is watching.` : ""
       }`;
@@ -227,9 +250,10 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
     parameters: z.object({
       summary: z.string().trim().min(1).max(4000).describe("What was done, with links or file paths"),
       decisions: z.array(z.string().trim().min(1).max(300)).max(10).optional().describe("Choices you made that the user may want to know about, one sentence each"),
+      files: z.array(z.string().trim().min(1).max(1000)).max(50).optional().describe("Paths of the documents, pages, images or data files you made for the user, for their Library. Leave out source code and helper files."),
     }),
-    async execute({ summary, decisions }, { threadId }) {
-      return `${await tasks.finish(threadId, summary, decisions ?? [])} is ready for the user to review. Repeat the summary as your final message.`;
+    async execute({ summary, decisions, files }, { threadId }) {
+      return `${await tasks.finish(threadId, summary, decisions ?? [], files ?? [])} is ready for the user to review. Repeat the summary as your final message.`;
     },
   });
 
