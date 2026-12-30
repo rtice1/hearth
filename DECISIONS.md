@@ -59,7 +59,7 @@ Choices and findings that differ from PLAN.md.
 - Opening Channels lands in Everything. Tasks have their own pages, `tasks` and `tasks/<channel id>`, because a phone has no room for the right-hand panel.
 - Channels have an icon, picked in Settings or by an agent. `BRIEFING` was not raised for this, so existing chats are not asked to restart.
 - bb's chat sits inside our page, so our plain classes can override its conditional ones. This once shrank its phone buttons and hid message times. `bb-classes.txt` lists bb's conditional classes so the build includes them and bb's win. After a bb upgrade run `node scripts/bb-classes.mjs` and rebuild.
-- Messages are bubbles, as in Duet, and the user's take the channel's color. bb has no option for this, so `chat-view.tsx` styles bb's own markup (`data-message-column`, `data-wide-block`). If a bb update renames those, the chat falls back to bb's plain look.
+- Messages are bubbles, as in Duet, and the user's take the channel's color. (Since Phase 6 only the user's are; replies are plain text.) bb has no option for this, so `chat-view.tsx` styles bb's own markup (`data-message-column`, `data-wide-block`). If a bb update renames those, the chat falls back to bb's plain look.
 - The channel's name opens its menu: Settings, order and archive. On phones a Chat/Tasks bar sits under the message box and hides while typing.
 - "Add a task" sends the request to the channel's chat, and its agent starts the task. In All tasks it goes to Everything, which picks the channel.
 - A new channel starts with Everything's agent, model and reasoning, but with that agent's most careful permission mode.
@@ -75,3 +75,7 @@ Choices and findings that differ from PLAN.md.
 - Text must reach WCAG AA (4.5 to 1). `theme.test.ts` checks Hearth's colors. bb fades finished steps and the message box hint below that, so `chat-view.tsx` removes the fade. If bb renames those parts, its faint text returns and nothing else breaks.
 - Shortcuts are commands in bb's palette, all on Cmd+Option (Ctrl+Alt elsewhere), which bb leaves free: E Everything, Down and Up for the next and previous channel, 1 to 9 for a channel, N new channel, T chat or tasks, A add a task.
 - Dragging channels uses the browser's own drag and drop and is off on touch screens. The channel's menu does the same moves for phones and the keyboard.
+- Tim asked for the look of Raycast Agents, or fancier. Hearth is now near black glass with a crisp light twin, under the same id. Nothing was copied from Raycast's page, only the ideas: thin see-through borders, glass buttons and tabs, plain replies and one strong light.
+- The light at the top of the page is the channel's own color. It breathes and its dust falls while an agent works, and stays still under reduced motion. Its brightness is capped, so text over it stays readable even for a white channel.
+- The see-through chat and the glowing message box style bb's `data-page-scroll-viewport`, `data-scroll-footer` and `data-promptbox`. If a bb update renames them, the chat gets its plain background back.
+- Blue means new, amber means waiting for the user. Red is only for errors.
