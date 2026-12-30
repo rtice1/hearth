@@ -13,7 +13,7 @@ import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { ChatView } from "./chat-view";
-import { APPEAR, Bar, IconButton, messageOf, Problem, Row, Spinner, TOUCH } from "./ui";
+import { APPEAR, Bar, ChannelIcon, GLASS, IconButton, messageOf, Problem, Row, Spinner, TOUCH } from "./ui";
 
 // In the order they are listed: what needs the user comes first.
 const STATES: Record<TaskView["state"], string> = {
@@ -103,18 +103,27 @@ export function TaskList({ tasks, error, channels, channel, selectedId, adding, 
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
       <div className={cn("flex shrink-0 items-center gap-1 px-3", header ?? "pt-3")}>
-        {TABS.map((each) => (
-          <Button key={each} size="sm" variant="ghost" className={cn("rounded-full", TOUCH)} aria-pressed={tab === each} onClick={() => setTab(each)}>
-            {each}
-          </Button>
-        ))}
+        <div className={cn("flex w-full max-w-80 p-0.5", GLASS)}>
+          {TABS.map((each) => (
+            <Button
+              key={each}
+              size="sm"
+              variant="ghost"
+              className={cn("h-7 flex-1 rounded-full text-muted-foreground aria-pressed:bg-card aria-pressed:shadow-sm aria-pressed:hover:bg-card dark:aria-pressed:bg-foreground/14 dark:aria-pressed:hover:bg-foreground/14", TOUCH)}
+              aria-pressed={tab === each}
+              onClick={() => setTab(each)}
+            >
+              {each}
+            </Button>
+          ))}
+        </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
         {error && <Problem>{error}</Problem>}
         {!tasks && !error && <ListLoadingPlaceholder label="Loading tasks" />}
         {tasks && !error && shown.length === 0 && (
           <div className="mx-auto flex max-w-64 flex-col items-center gap-1 py-12 text-center text-sm">
-            <Icon name={tab === "Active" ? "ListTodo" : "CircleCheck"} aria-hidden="true" className="mb-2 size-7 text-subtle-foreground" />
+            <ChannelIcon channel={{ icon: tab === "Active" ? "ListTodo" : "CircleCheck", color: channel.color }} className="mb-3 size-14" />
             <p className="font-medium">{tab === "Active" ? "Nothing in progress" : "Nothing finished yet"}</p>
             <p className="text-muted-foreground">
               {tab === "Active" ? "Add a task below, or ask for one in the chat." : "Finished tasks appear here."}
@@ -222,7 +231,7 @@ export function TaskPage({ task, onBack, extra, refetch }: { task: TaskView; onB
   const problem = error ?? task.error;
   return (
     <>
-      <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border-seam px-2 @3xl:px-4">
+      <header className="flex min-h-14 shrink-0 items-center gap-2 px-2 @3xl:px-4">
         <IconButton icon="ChevronLeft" label="Back" onClick={onBack} />
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-medium">{task.title}</h2>
