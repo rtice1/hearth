@@ -9,6 +9,7 @@ const trackerTask = z.object({
   key: z.string(),
   title: z.string(),
   status: z.enum(["backlog", "todo", "in_progress", "in_review", "done", "canceled"]),
+  updatedAt: z.string(),
 });
 type TrackerTask = z.infer<typeof trackerTask>;
 const project = z.object({ id: z.string(), prefix: z.string() });
@@ -218,7 +219,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
         summary: link.summary,
         error: link.lastError,
         threadId: live.has(link.threadId ?? "") ? link.threadId : null,
-        createdAt: link.createdAt,
+        updatedAt: tasks[i] ? Date.parse(tasks[i].updatedAt) : link.createdAt,
       };
     });
   }

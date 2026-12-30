@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { ActivityMotion } from "@/components/ui/activity-motion";
+import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SettingsWithControl } from "@/components/ui/settings-section";
@@ -8,7 +9,7 @@ import { cn } from "@/lib/utils";
 /** bb's touch sizes are 36 to 40 px. Phones are this plugin's main use, so go to 44. */
 export const TOUCH = "max-md:pointer-coarse:h-11";
 const ROW =
-  "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:pointer-coarse:min-h-11";
+  "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:pointer-coarse:min-h-11";
 
 export const messageOf = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 
@@ -30,6 +31,28 @@ export function Row({ active, onClick, children }: { active?: boolean; onClick: 
     >
       {children}
     </button>
+  );
+}
+
+export function IconButton({ icon, label, className, onClick, ...rest }: {
+  icon: string;
+  label: string;
+  className?: string;
+  disabled?: boolean;
+  "aria-pressed"?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label={label}
+      className={cn("size-7 shrink-0 text-muted-foreground max-md:pointer-coarse:size-11", className)}
+      onClick={onClick}
+      {...rest}
+    >
+      <Icon name={icon} />
+    </Button>
   );
 }
 

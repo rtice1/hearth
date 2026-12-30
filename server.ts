@@ -279,6 +279,17 @@ export default function plugin(bb: BbPluginApi) {
       return { tasks: await tasks.view(null) };
     },
 
+    async add_task({ channelId, text }) {
+      const { threadId, name } = need(channelId);
+      if (!threadId) throw new Error(`Start the chat in ${name} first.`);
+      await bb.sdk.threads.send({
+        threadId,
+        mode: "queue-if-active",
+        input: [{ type: "text", text: `Start this as a task: ${text}`, mentions: [] }],
+      });
+      return null;
+    },
+
     async task_action({ id, action }) {
       await tasks.act(id, action);
       return null;
