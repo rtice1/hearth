@@ -537,3 +537,48 @@ test("deleting a channel asks first", async () => {
   page.lifecycle.unmount();
   deleted = false;
 });
+
+test("a task opened from a channel's chat shows beside it, and the arrows go through that channel's tasks", async () => {
+  const page = render("c1");
+  fireEvent.click(await page.findByRole("button", { name: /Compare trains/ }));
+  expect(JSON.stringify(page.inspection.navigateCalls.at(-1))).toContain("c1/task/k1");
+  page.lifecycle.unmount();
+  const side = render("c1/task/k1");
+  await side.findByRole("heading", { name: "Compare trains" });
+  // The channel is still there.
+  expect(side.getByRole("button", { name: "Travel" })).toBeTruthy();
+  expect(side.getByLabelText("Task 1 of 3")).toBeTruthy();
+  fireEvent.click(side.getByRole("button", { name: "Next task" }));
+  expect(JSON.stringify(side.inspection.navigateCalls.at(-1))).toContain("c1/task/k3");
+  fireEvent.click(side.getByRole("button", { name: "Back" }));
+  expect(JSON.stringify(side.inspection.navigateCalls.at(-1))).toMatch(/"c1"/);
+  side.lifecycle.unmount();
+});
+
+test("tasks can be searched, and show the file they made", async () => {
+  const page = render("tasks/c1");
+  await page.findByRole("button", { name: /Rail plan/ });
+  fireEvent.click(page.getByRole("button", { name: "Search tasks" }));
+  fireEvent.change(page.getByRole("searchbox", { name: "Search these tasks" }), { target: { value: "hotel book" } });
+  expect(page.queryByText("Compare trains")).toBeNull();
+  expect(page.getByText("Book hotel")).toBeTruthy();
+  page.lifecycle.unmount();
+});
+
+test("coding tasks are listed as sessions, and channels with a project as projects", async () => {
+  coding = true;
+  const was = packing.group;
+  Object.assign(packing, { group: null, projectId: "p1" });
+  const side = renderSidebar("");
+  try {
+    fireEvent.click(await side.findByRole("button", { name: /^Fix add/ }));
+    expect(JSON.stringify(side.inspection.navigateCalls.at(-1))).toContain("task/k4");
+    const under = (name: string) => side.getByRole("heading", { name }).parentElement!.parentElement!.textContent;
+    expect([under("Projects"), under("Sessions")]).toEqual([expect.stringContaining("Packing"), expect.not.stringContaining("Compare trains")]);
+    expect(under("Channels")).not.toContain("Packing");
+  } finally {
+    side.lifecycle.unmount();
+    Object.assign(packing, { group: was, projectId: "proj_personal" });
+    coding = false;
+  }
+});
