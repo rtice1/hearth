@@ -764,7 +764,8 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
               </header>
               {chatting && !all && view === "delete" && (
                 <DeleteChannel
-                  key={channel.id}
+                  // Not the bare id: the chat below has that key, and React leaves one of two equal keys on screen.
+                  key={`delete-${channel.id}`}
                   channel={channel}
                   onDone={(deleted) => {
                     back(deleted ? "" : channel.id);
