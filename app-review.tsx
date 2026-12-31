@@ -9,10 +9,10 @@ import { SettingsSection, SettingsWithControl } from "@/components/ui/settings-s
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { ago } from "./app-tasks";
-import type { ChannelView, LinkedReview, ReviewView, rpcContract } from "./contract";
+import type { AutoReviews as Auto, ChannelView, LinkedReview, ReviewView, rpcContract } from "./contract";
 import { coverageGaps, inlineOk, phaseOf, phaseText, postable, postPreview, prNoun } from "./review/guide";
 import { plural, type Answer, type Finding, type Group, type Hunk, type Review, type ReviewEvent } from "./review/protocol";
-import { APPEAR, ChannelIcon, IconButton, messageOf, Problem, RightClick, Row, SectionLabel, Spinner, TOUCH } from "./ui";
+import { APPEAR, ChannelIcon, IconButton, messageOf, Problem, RightClick, Row, Rows, SectionLabel, Spinner, Switch, TOUCH } from "./ui";
 
 export const CARD = "rounded-xl border border-border bg-card text-sm";
 export const FOLD =
@@ -522,7 +522,91 @@ export function SendReview({ context: { id, doc, run }, disabled }: { context: R
   );
 }
 
-/** Reviews of requests opened by their link. */
+/** Which repositories have new requests reviewed by themselves, then the reviews, then what was left alone. */
+function AutoReviews({ openLink, children }: { openLink: (url: string) => void; children: ReactNode }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [auto, setAuto] = useState<Auto | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const load = useCallback(() => void rpc.call("auto_reviews", null).then((next) => (setAuto(next), setFailed(null)), (cause) => setFailed(messageOf(cause))), [rpc]);
+  useEffect(load, [load]);
+  useRealtime("changed", load);
+  const { error, run } = useAction(load);
+  const problem = error ?? failed;
+  if (!auto)
+    return (
+      <>
+        {problem && <Problem>{problem}</Problem>}
+        {children}
+      </>
+    );
+  const on = auto.repos.filter((r) => r.on);
+  return (
+    <>
+      <details className={CARD}>
+        <summary className={FOLD}>
+          <Icon name="Zap" className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate font-medium">Automatic reviews</span>
+          <span className={cn("shrink-0 text-xs", on.some((r) => r.error) ? "text-destructive-text" : "text-muted-foreground")}>
+            {on.some((r) => r.error) ? "Needs a look" : on.length ? `On for ${on.length} ${on.length === 1 ? "repository" : "repositories"}` : "Off"}
+          </span>
+        </summary>
+        <div className="space-y-3 px-3 pb-3">
+          <p className="text-xs text-muted-foreground">New requests are reviewed when they are opened, leave draft or ask for your review, and again after new commits. Nothing is sent before you send it.</p>
+          {auto.repos.length === 0 ? (
+            <p>Add a project with a GitHub or GitLab remote in bb first.</p>
+          ) : (
+            <Rows>
+              {auto.repos.map((r) => (
+                <SettingsWithControl key={r.repo} label={r.repo} description={r.error ?? undefined}>
+                  <Switch label={`Review new requests in ${r.repo}`} checked={r.on} onChange={(next) => void run(rpc.call("set_auto_review", { repo: r.repo, on: next }))} />
+                </SettingsWithControl>
+              ))}
+              <SettingsWithControl label="Most reviews in one day" description="They use your agent's plan. Reviews you start yourself do not count.">
+                <Input
+                  key={auto.perDay}
+                  type="number"
+                  aria-label="Most reviews in one day"
+                  min={1}
+                  max={200}
+                  className={cn("w-20", TOUCH)}
+                  defaultValue={auto.perDay}
+                  onBlur={(e) => {
+                    const next = Math.round(Number(e.target.value));
+                    if (next >= 1 && next <= 200 && next !== auto.perDay) void run(rpc.call("set_auto_limit", { perDay: next }));
+                    else e.target.value = String(auto.perDay);
+                  }}
+                />
+              </SettingsWithControl>
+            </Rows>
+          )}
+          {problem && <Problem>{problem}</Problem>}
+        </div>
+      </details>
+      {children}
+      {auto.skipped.length > 0 && (
+        <details className={CARD}>
+          <summary className={FOLD}>
+            <span className="min-w-0 flex-1 truncate font-medium">Not reviewed</span>
+            <span className="shrink-0 text-xs text-muted-foreground">{auto.skipped.length < 50 ? auto.skipped.length : "Newest 50"}</span>
+          </summary>
+          <ul className="px-3 pb-2">
+            {auto.skipped.map((r) => (
+              <li key={r.url} className="flex items-center gap-2 border-t border-border-seam py-2">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{r.title}</span>
+                  <span className="block text-xs text-muted-foreground">{[`${r.repo}${r.ref}`, r.author, r.why].filter(Boolean).join(" \u00b7 ")}</span>
+                </span>
+                <Button size="sm" variant="outline" className={PILL} aria-label={`Review ${r.title} now`} onClick={() => openLink(r.url)}>Review now</Button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
+  );
+}
+
+/** Reviews of requests that belong to no task, opened by their link or by themselves. */
 export function ReviewsPage({ open }: { open: (subPath: string) => void }) {
   const rpc = useRpc<typeof rpcContract>();
   const [reviews, setReviews] = useState<LinkedReview[] | null>(null);
@@ -533,13 +617,14 @@ export function ReviewsPage({ open }: { open: (subPath: string) => void }) {
   useRealtime("changed", load);
   const { pending, error, run } = useAction(load);
   const problem = error ?? failed;
+  const openLink = (link: string) => void run(rpc.call("open_link", { url: link }).then(({ id }) => open(`review/${id}`)));
   return (
     <div className="mx-auto min-h-0 w-full max-w-3xl flex-1 space-y-4 overflow-y-auto p-3">
       <form
         className="flex gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          void run(rpc.call("open_link", { url }).then(({ id }) => open(`review/${id}`)));
+          openLink(url);
         }}
       >
         <Input
@@ -555,34 +640,37 @@ export function ReviewsPage({ open }: { open: (subPath: string) => void }) {
         <Button type="submit" className="h-11 rounded-full px-5" disabled={pending || !url.trim()}>{pending ? "Opening" : "Review"}</Button>
       </form>
       {problem && <Problem>{problem}</Problem>}
-      {!reviews ? (
-        !problem && <ListLoadingPlaceholder label="Loading reviews" />
-      ) : reviews.length === 0 ? (
-        <div className="mx-auto flex max-w-72 flex-col items-center gap-1 py-12 text-center text-sm">
-          <ChannelIcon channel={{ icon: "GitPullRequest", color: "var(--channel)" }} className="mb-3 size-14" />
-          <p className="font-medium">No reviews yet</p>
-          <p className="text-muted-foreground">Paste the link of a pull or merge request. An agent reads it and guides you through it. A task's own changes are reviewed on its page.</p>
-        </div>
-      ) : (
-        <ul className="space-y-1">
-          {reviews.map((r) => (
-            <li key={r.id} className={APPEAR}>
-              <RightClick menu={<RemoveReview busy={r.state === "reviewing"} onRemove={() => void run(rpc.call("remove_review", { id: r.id }))} />}>
-                <Row onClick={() => open(`review/${r.id}`)}>
-                  {r.state === "reviewing" ? <Spinner label="Reviewing" /> : <Icon name="GitPullRequest" className="size-4 shrink-0 text-muted-foreground" />}
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium">{r.title}</span>
-                    <span className="block truncate text-xs text-muted-foreground">{[`${r.repo}${r.ref}`, r.author, ago(r.updatedAt)].filter(Boolean).join(" \u00b7 ")}</span>
-                  </span>
-                  <span className={cn("shrink-0 text-xs", r.state === "error" ? "text-destructive-text" : r.open ? "text-warning-text" : "text-muted-foreground")}>
-                    {r.state === "error" ? "Failed" : r.state === "reviewing" ? "Reviewing" : r.open ? plural(r.open, "finding") : "Clear"}
-                  </span>
-                </Row>
-              </RightClick>
-            </li>
-          ))}
-        </ul>
-      )}
+      <AutoReviews openLink={openLink}>
+        {!reviews ? (
+          !problem && <ListLoadingPlaceholder label="Loading reviews" />
+        ) : reviews.length === 0 ? (
+          <div className="mx-auto flex max-w-72 flex-col items-center gap-1 py-12 text-center text-sm">
+            <ChannelIcon channel={{ icon: "GitPullRequest", color: "var(--channel)" }} className="mb-3 size-14" />
+            <p className="font-medium">No reviews yet</p>
+            <p className="text-muted-foreground">Paste the link of a pull or merge request, or switch on automatic reviews for a repository. An agent reads it and guides you through it. A task's own changes are reviewed on its page.</p>
+          </div>
+        ) : (
+          <ul className="space-y-1">
+            {reviews.map((r) => (
+              <li key={r.id} className={APPEAR}>
+                <RightClick menu={<RemoveReview busy={r.state === "reviewing"} onRemove={() => void run(rpc.call("remove_review", { id: r.id }))} />}>
+                  <Row onClick={() => open(`review/${r.id}`)}>
+                    {r.state === "reviewing" ? <Spinner label="Reviewing" /> : <Icon name="GitPullRequest" className="size-4 shrink-0 text-muted-foreground" />}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{r.title}</span>
+                      <span className="block truncate text-xs text-muted-foreground">{[`${r.repo}${r.ref}`, r.author, ago(r.updatedAt)].filter(Boolean).join(" \u00b7 ")}</span>
+                    </span>
+                    {r.fresh && <span className="shrink-0 rounded-full bg-attention px-1.5 text-xs font-semibold text-attention-foreground">New</span>}
+                    <span className={cn("shrink-0 text-xs", r.state === "error" ? "text-destructive-text" : r.open ? "text-warning-text" : "text-muted-foreground")}>
+                      {r.state === "error" ? "Failed" : r.state === "reviewing" ? "Reviewing" : r.open ? plural(r.open, "finding") : "Clear"}
+                    </span>
+                  </Row>
+                </RightClick>
+              </li>
+            ))}
+          </ul>
+        )}
+      </AutoReviews>
     </div>
   );
 }

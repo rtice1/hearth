@@ -75,7 +75,9 @@ const render = (subPath: string, save?: (input: any) => unknown, component = app
       review: ({ since }: { since: number }) => ({ updatedAt: 5, doc: since === 5 ? null : reviewDoc, busy: false, progress: null, url: null }),
       refresh_review: () => null,
       review_settings: () => ({ reviewer: null, check: "npm test" }),
-      linked_reviews: () => ({ reviews: [{ id: "v1", url: pull.url, title: "Fix add", repo: "github.com/me/app", ref: "#7", author: "ann", state: "ready", open: 2, updatedAt: 1 }] }),
+      linked_reviews: () => ({ reviews: [{ id: "v1", url: pull.url, title: "Fix add", repo: "github.com/me/app", ref: "#7", author: "ann", state: "ready", open: 2, fresh: true, updatedAt: 1 }] }),
+      auto_reviews: () => ({ repos: [{ repo: "github.com/me/app", on: false, error: null }], perDay: 20, skipped: [{ url: "https://github.com/me/app/pull/9", title: "Bump lib", repo: "github.com/me/app", ref: "#9", author: "bot", why: "Opened by a bot" }] }),
+      set_auto_review: (input: unknown) => (actions.push(input), null),
       open_link: (input: unknown) => (actions.push(input), { id: "v2" }),
       ship: (input: unknown) => (actions.push(input), null),
       comment_line: (input: unknown) => (actions.push(input), null),
@@ -414,6 +416,20 @@ test("a pasted link opens a guided review, where lines take comments and only a 
   await waitFor(() => expect(actions.at(-1)).toEqual({ id: "v1", event: "REQUEST_CHANGES", body: "", findings: ["Big"] }));
   await page.findByText("Sent to GitHub.");
   page.lifecycle.unmount();
+});
+
+test("a repository is switched on for automatic reviews, and what was left alone can be reviewed", async () => {
+  const list = render("reviews");
+  await list.findByText("New");
+  fireEvent.click(await list.findByRole("switch", { name: "Review new requests in github.com/me/app" }));
+  await waitFor(() => expect(actions.at(-1)).toEqual({ repo: "github.com/me/app", on: true }));
+  await list.findByText(/Opened by a bot/);
+  fireEvent.click(list.getByRole("button", { name: "Review Bump lib now" }));
+  await waitFor(() => expect(actions.at(-1)).toEqual({ url: "https://github.com/me/app/pull/9" }));
+  list.lifecycle.unmount();
+  const sidebar = renderSidebar("");
+  await sidebar.findByRole("img", { name: "1 new review" });
+  sidebar.lifecycle.unmount();
 });
 
 test("helpers sit under their task, and only a question from one is for the user", async () => {

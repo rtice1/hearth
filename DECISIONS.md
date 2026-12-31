@@ -194,6 +194,18 @@ Choices and findings that differ from PLAN.md.
 - The guide draws the diff itself, because bb's diff takes no clicks on lines. Its colors are simple, line by line. The Files tab still uses bb's diff.
 - Nothing is written on GitHub or GitLab before the user presses a button that says so.
 
+## Automatic reviews
+
+- Hearth asks GitHub or GitLab every minute, because a program on a laptop cannot be called by them. One look at a repository costs 1 of GitHub's 5,000 points an hour.
+- The first look only notes what is open. Switching a repository on must not start dozens of reviews.
+- Reviewed: requests that are opened, leave draft, or ask for the user. Drafts, bots and forks are left alone unless the user is asked for or presses "Review now".
+- New commits wait until nothing was pushed for 3 minutes. The reviewer then gets what changed since, as after a fix. If the change itself is the same, for example after merging the base branch, nothing is read and it does not count.
+- One review runs at a time, a request pauses after 5, and a day has a limit. Reviews the user starts do not count. A failed one is not tried again before new commits.
+- A request from an open task's branch is reviewed in that task, where its agent can fix things. While the task works or ships, it waits.
+- "Pause all" stops them. Quiet hours do not: they are silent, and it is nice to find them in the morning.
+- Reviews Hearth opened by itself, with their copy of the code, are removed 7 days after the request was merged or closed. One the user opened stays.
+- Only the newest 100 open requests are watched. With more, one missing from the list is not taken for closed.
+
 ## Layout closer to Duet
 
 - Tim wants Duet's layout and way of working, but the Raycast look stays: the light, glass, icon tiles and plain replies.

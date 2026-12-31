@@ -1318,7 +1318,7 @@ test("search finds channels, files, tasks and our own chats by every word", asyn
 });
 
 const { forge, reviewer } = vi.hoisted(() => ({
-  forge: { loadPr: vi.fn(), problemsOf: vi.fn(), mergePr: vi.fn(), postReview: vi.fn() },
+  forge: { loadPr: vi.fn(), problemsOf: vi.fn(), mergePr: vi.fn(), postReview: vi.fn(), openRequests: vi.fn() },
   reviewer: vi.fn(),
 }));
 // Nothing in these tests reaches GitHub, GitLab or a model.
@@ -1803,3 +1803,155 @@ test("a pasted link is reviewed in a copy of its own, and nothing is sent before
   expect(t.git("for-each-ref", "refs/hearth")).toBe("");
   expect(t.git("rev-parse", "HEAD")).toBe(head);
 });
+
+const API = "github.com/acme/api";
+/** A repository with a remote on GitHub, watched from its first look, when request 1 was already open. */
+async function watching() {
+  const t = await withRepo();
+  t.git("config", `url.${t.path}.insteadOf`, "https://github.com/acme/api.git");
+  t.git("remote", "add", "origin", "https://github.com/acme/api.git");
+  await t.call("save", { id: "everything", settings, newChat: false });
+  // A task works on bb/fix, so requests come from another branch.
+  t.git("checkout", "-qb", "ann/sum");
+  const open = new Map<number, any>();
+  const list = () => forge.openRequests.mockResolvedValue({ requests: [...open.values()], complete: true });
+  const put = (n: number, patch: any = {}) => {
+    const url = `https://${API}/pull/${n}`;
+    const head = t.git("rev-parse", "HEAD");
+    t.git("update-ref", `refs/pull/${n}/head`, head);
+    open.set(n, { url, title: `Request ${n}`, ref: `#${n}`, author: "ann", branch: "ann/sum", head, draft: false, bot: false, fork: false, asked: false, ...patch });
+    list();
+  };
+  forge.loadPr.mockImplementation(async (_cwd: string, url?: string) => {
+    const found = [...open.values()].find((r) => r.url === url);
+    return found ? { pr: { ...PULL, url, number: Number(found.ref.slice(1)), headSha: found.head, head: found.branch, mine: false, title: found.title }, threads: [] } : null;
+  });
+  reviewer.mockResolvedValue(reply());
+  const idle = () => vi.waitFor(async () => expect((await t.call("linked_reviews", null)).reviews.some((r: any) => r.state === "reviewing")).toBe(false), 5000);
+  const look = async () => (await t.harness.behavior.runSchedule("auto-review"), await idle());
+  const auto = () => t.call("auto_reviews", null);
+  const why = async () => Object.fromEntries((await auto()).skipped.map((r: any) => [r.ref, r.why]));
+  const reviewed = async () => (await t.call("linked_reviews", null)).reviews.map((r: any) => r.ref).sort();
+  put(1);
+  return { ...t, open, list, put, look, auto, why, reviewed };
+}
+const later = (minutes: number) => {
+  const now = Date.now();
+  return vi.spyOn(Date, "now").mockImplementation(() => now + minutes * 60_000);
+};
+
+test("a watched repository has only its new requests reviewed, one at a time, and says what it left alone", async () => {
+  const t = await watching();
+  await t.look();
+  expect(forge.openRequests).not.toHaveBeenCalled();
+  expect((await t.auto()).repos).toEqual([{ repo: API, on: false, error: null }]);
+  await expect(t.call("set_auto_review", { repo: "github.com/no/such", on: true })).rejects.toThrow("project in bb");
+
+  await t.call("set_auto_review", { repo: API, on: true });
+  await vi.waitFor(async () => expect(await t.why()).toEqual({ "#1": "Was open before you switched this on" }));
+  t.put(2);
+  t.put(3, { draft: true });
+  t.put(4, { bot: true });
+  t.put(5, { fork: true });
+  t.put(6, { fork: true, asked: true });
+  await t.look();
+  expect(await t.reviewed()).toEqual(["#2"]);
+  expect(await t.why()).toMatchObject({ "#3": "Draft", "#4": "Opened by a bot", "#5": "Comes from a fork", "#6": "Waits its turn" });
+  await t.look();
+  expect(await t.reviewed()).toEqual(["#2", "#6"]);
+  // Leaving draft and being asked both count as new. Nothing is read twice.
+  t.put(3);
+  t.put(1, { asked: true });
+  for (let n = 0; n < 3; n++) await t.look();
+  expect(await t.reviewed()).toEqual(["#1", "#2", "#3", "#6"]);
+  expect(reviewer).toHaveBeenCalledTimes(4);
+  expect(forge.postReview).not.toHaveBeenCalled();
+
+  const [first] = (await t.call("linked_reviews", null)).reviews;
+  expect(first.fresh).toBe(true);
+  await t.call("refresh_review", { id: first.id });
+  expect((await t.call("linked_reviews", null)).reviews[0].fresh).toBe(false);
+}, 20_000);
+
+test("new commits are read after a pause and only where they changed something", async () => {
+  const t = await watching();
+  await t.call("set_auto_review", { repo: API, on: true });
+  await vi.waitFor(async () => expect(await t.why()).toHaveProperty("#1"));
+  t.put(2);
+  await t.look();
+  expect(reviewer).toHaveBeenCalledTimes(1);
+
+  t.commit("export const add = (a, b) => a + b;\n");
+  t.put(2);
+  await t.look();
+  expect(await t.why()).toMatchObject({ "#2": "Waits a moment for more commits" });
+  let clock = later(4);
+  await t.look();
+  expect(reviewer).toHaveBeenCalledTimes(2);
+  expect(reviewer.mock.calls[1]![1]).toContain("This is a re-check");
+  clock.mockRestore();
+
+  // A commit that leaves the change as it was.
+  t.git("commit", "--allow-empty", "-qm", "again");
+  const head = t.git("rev-parse", "HEAD");
+  t.put(2);
+  await t.look();
+  clock = later(8);
+  await t.look();
+  expect(reviewer).toHaveBeenCalledTimes(2);
+  const [{ id }] = (await t.call("linked_reviews", null)).reviews;
+  expect((await t.call("review", { id, since: 0 })).doc).toMatchObject({ headSha: head, round: 2 });
+
+  // Merged: its review goes a week later. One the user removed does not come back.
+  t.open.delete(2);
+  t.list();
+  await t.look();
+  expect(await t.reviewed()).toEqual(["#2"]);
+  clock.mockRestore();
+  clock = later(8 * 24 * 60);
+  await t.look();
+  expect(await t.reviewed()).toEqual([]);
+  t.put(7);
+  await t.look();
+  await t.call("remove_review", { id: (await t.call("linked_reviews", null)).reviews[0].id });
+  await t.look();
+  expect(await t.reviewed()).toEqual([]);
+  expect(await t.why()).toMatchObject({ "#7": "You removed its review" });
+  clock.mockRestore();
+}, 20_000);
+
+test("automatic reviews stop at the day's limit, when paused and when a repository cannot be read", async () => {
+  const t = await watching();
+  await t.call("set_auto_limit", { perDay: 1 });
+  await t.call("set_auto_review", { repo: API, on: true });
+  await vi.waitFor(async () => expect(await t.why()).toHaveProperty("#1"));
+  t.put(2);
+  t.put(3);
+  await t.look();
+  await t.look();
+  expect(reviewer).toHaveBeenCalledTimes(1);
+  expect(Object.values(await t.why())).toContain("Today's limit is reached");
+
+  forge.openRequests.mockRejectedValueOnce(new Error("Signed out"));
+  await t.look();
+  expect((await t.auto()).repos[0]).toMatchObject({ on: true, error: "Signed out" });
+  const calls = forge.openRequests.mock.calls.length;
+  await t.call("set_proactive", { ...(await t.call("proactive", null)), paused: true });
+  await t.look();
+  expect(forge.openRequests).toHaveBeenCalledTimes(calls);
+}, 20_000);
+
+test("a request from a task's own branch is reviewed in the task", async () => {
+  const t = await watching();
+  await t.call("set_auto_review", { repo: API, on: true });
+  await vi.waitFor(async () => expect(await t.why()).toHaveProperty("#1"));
+  t.git("checkout", "-q", "bb/fix");
+  t.put(2, { branch: "bb/fix" });
+  t.statuses.set(t.task.threadId, "active");
+  await t.look();
+  expect(await t.why()).toMatchObject({ "#2": "Its task is still at work" });
+  t.statuses.set(t.task.threadId, "idle");
+  await t.look();
+  expect(await t.settled()).toMatchObject({ state: "ready", round: 1 });
+  expect(await t.reviewed()).toEqual([]);
+}, 20_000);

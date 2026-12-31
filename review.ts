@@ -112,6 +112,14 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
     return { found, base: `${remote}/${found.pr.base}` };
   }
 
+  /** Every repository that is a project in bb on this machine, as in "github.com/acme/api", and its folder. */
+  async function repos() {
+    const paths = (await bb.sdk.projects.list()).flatMap((p) => p.sources.flatMap((s) => ("path" in s && s.path && existsSync(s.path) ? [s.path] : [])));
+    const found = new Map<string, string>();
+    for (const path of paths) for (const { repo } of await remotesOf(path)) found.set(repo, path);
+    return found;
+  }
+
   /** Opens a review of any pull or merge request whose repository is a project in bb. */
   const opening = new Map<string, Promise<string>>();
   async function openLink(raw: string): Promise<string> {
@@ -125,10 +133,7 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
     const saved = store.reviews.byUrl(url);
     if (saved) return saved.id;
     await reviewerFor({ link: null });
-    const wanted = repoOf(url)!.toLowerCase();
-    const paths = (await bb.sdk.projects.list()).flatMap((p) => p.sources.flatMap((s) => ("path" in s && s.path && existsSync(s.path) ? [s.path] : [])));
-    let repo: string | undefined;
-    for (const path of paths) if ((await remotesOf(path)).some((r) => r.repo === wanted)) repo = path;
+    const repo = (await repos()).get(repoOf(url)!.toLowerCase());
     if (!repo) throw new Error(`Add ${repoOf(url)} as a project in bb first, so its code is on this machine.`);
     const id = randomUUID();
     const folder = join(dirname(store.file), "reviews", id);
@@ -154,14 +159,17 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
     changed();
   }
 
-  /** Starts a review and returns once the diff is there. `fixRound` is above 0 when it checks an agent's fix. */
-  async function run(id: string, fixRound = 0) {
+  /**
+   * Starts a review and returns once the diff is there. False when there was nothing new to read.
+   * `fixRound` is above 0 when it checks an agent's fix. `again` reads only what changed since the last review.
+   */
+  async function run(id: string, fixRound = 0, again = false): Promise<boolean> {
     if (busy.has(id)) throw new Error("A review is already running.");
     if (!fixRound && docOf(id)?.fix) throw new Error("The agent is fixing findings. They are checked again when it is done.");
     busy.add(id);
     let work: Awaited<ReturnType<typeof begin>>;
     try {
-      work = await begin(await subjectOf(id), fixRound);
+      work = await begin(await subjectOf(id), fixRound, again);
     } catch (error) {
       busy.delete(id);
       // Give the findings back, or they stay "fixing".
@@ -171,7 +179,8 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
     if (!work) {
       busy.delete(id);
       if (store.links.get(id)?.ship) stopShipping(id, "Stopped: the agent changed nothing. Its chat says why.");
-      return changed();
+      changed();
+      return false;
     }
     changed();
     void work
@@ -185,10 +194,11 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
       .then(() => work.check)
       .then(() => advance(id, fixRound))
       .catch((error) => bb.log.warn(`Review ${id}: ${message(error)}`));
+    return true;
   }
 
-  /** Null when a fix changed nothing, so there is nothing new to read. */
-  async function begin(subject: Subject, fixRound: number) {
+  /** Null when nothing changed since the last review, so there is nothing new to read. */
+  async function begin(subject: Subject, fixRound: number, again: boolean) {
     const { id, link, url } = subject;
     if (link && !fixRound && (await working(link))) throw new Error("The agent is still working. Review it when it is ready.");
     const reviewer = await reviewerFor(subject);
@@ -213,7 +223,13 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
     }
     // Findings carry over on the same branch, so the reviewer says which ones are fixed.
     const carried = previous?.branch === diff.branch ? previous : null;
-    const lastHunks = fixRound > 0 && carried?.state === "ready" ? carried.hunks : undefined;
+    const lastHunks = (fixRound > 0 || again) && carried?.state === "ready" ? carried.hunks : undefined;
+    // The base branch was merged in, or the commits were only rewritten.
+    if (again && lastHunks && JSON.stringify([carried!.files, lastHunks]) === JSON.stringify([files, hunks])) {
+      const { base, baseSha, headSha, dirty } = diff;
+      update(id, (doc) => ({ ...doc, base, baseSha, headSha, dirty, headNow: headSha, ...(found ? { pr: found.pr } : {}) }));
+      return null;
+    }
     const now = Date.now();
     const round = (carried?.round ?? 0) + 1;
     const pr = found?.pr ?? carried?.pr;
@@ -370,7 +386,7 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
         // It goes on by itself when the fix or the check is done.
         if (doc?.fix || doc?.verification?.status === "running") return;
         if (doc?.state === "error" && doc.startedAt >= shipped(id)) return stopShipping(id, `Stopped: the review failed. ${doc.error}`);
-        if (!doc || doc.startedAt < shipped(id) || doc.headSha !== head || doc.verification?.error === RESTARTED) return await run(id);
+        if (!doc || doc.startedAt < shipped(id) || doc.headSha !== head || doc.verification?.error === RESTARTED) return void (await run(id));
         const open = guide.fixTargets(doc).length;
         if (open || failedCheck(doc)) {
           if (fixRound >= MAX_ROUNDS) return stopShipping(id, `Stopped after ${MAX_ROUNDS} rounds. ${open ? `${open} ${open === 1 ? "finding is" : "findings are"} still open.` : "The check still fails."}`);
@@ -509,6 +525,27 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
 
   return {
     run: (id: string) => run(id),
+    repos,
+    reviewerFor,
+    /** The open task whose branch a request comes from. Its review belongs there, where its agent can fix things. */
+    async taskOf(repo: string, branch: string): Promise<string | null> {
+      for (const link of store.links.coding()) {
+        const place = await code.placeOf(link as TaskLink & { threadId: string }).catch(() => null);
+        if (place?.branch === branch && (await remotesOf(place.path)).some((r) => r.repo === repo)) return link.id;
+      }
+      return null;
+    },
+    async occupied(id: string) {
+      const link = store.links.get(id);
+      return !link || link.ship > 0 || busy.has(id) || !!docOf(id)?.fix || (await working(link));
+    },
+    /** bb stopped while it was read. */
+    interrupted: (url: string) => store.reviews.byUrl(url)?.doc?.error?.startsWith(RESTARTED) ?? false,
+    /** A review nobody asked for by hand: of a task's changes, or of a request by its link. */
+    async auto(url: string, task: string | null): Promise<{ id: string; started: boolean }> {
+      const id = task ?? store.reviews.byUrl(url)?.id;
+      return id ? { id, started: await run(id, 0, true) } : { id: await openLink(url), started: true };
+    },
     openLink,
     removeLinked,
     fix,
@@ -532,7 +569,7 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
       };
     },
     linked: (): LinkedReview[] =>
-      store.reviews.linked().map(({ id, url, doc, updatedAt }) => ({
+      store.reviews.linked().map(({ id, url, doc, updatedAt, seenAt }) => ({
         id,
         url: url!,
         title: doc?.pr?.title ?? url!,
@@ -541,6 +578,7 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
         author: doc?.pr?.author ?? "",
         state: busy.has(id) ? "reviewing" : (doc?.state ?? "error"),
         open: doc ? guide.fixTargets(doc).length : 0,
+        fresh: doc?.state === "ready" && !busy.has(id) && (doc.finishedAt ?? 0) > seenAt,
         updatedAt,
       })),
     settings: async (channelId: string) => ({ reviewer: await setting(), check: await checkOf(channelId) }),
