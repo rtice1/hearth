@@ -36,7 +36,7 @@ export function parseArgs(argv, env = process.env) {
   const agents = [];
   let keep = false;
   let help = false;
-  let bbVersion = env.BB_VERSION || DEFAULT_BB_VERSION;
+  let bbVersion = env.BB_VERSION || null; // null: not asked for, so any running version will do
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--keep") keep = true;
@@ -82,10 +82,6 @@ export function isTaskResultRow(row, taskThreadId) {
 
 export function completedRows(rows, taskThreadId) {
   return rows.filter((row) => row.systemMessageKind === "child-completed" && isTaskResultRow(row, taskThreadId));
-}
-
-export function resultArrived(rows, taskThreadId, since = 0) {
-  return completedRows(rows, taskThreadId).some((row) => row.createdAt >= since);
 }
 
 /** What is wrong after a channel's chat was updated, or an empty list. */
@@ -177,7 +173,7 @@ async function waitTurn(threadId, since, what, timeoutMs = 240_000) {
     const rows = await getTimeline(threadId);
     const replied = rows.some((row) => row.kind === "conversation" && row.role === "assistant" && row.createdAt >= since && row.initiator !== "system");
     if (thread.hasPendingInteraction) return { done: false, note: "the chat is waiting for an answer" };
-    if (thread.status === "idle" && replied) return { done: true, value: rows };
+    if (thread.status === "idle" && replied) return { done: true, value: true };
     return { done: false, note: `status ${thread.status}` };
   }, 1500);
 }
@@ -247,10 +243,20 @@ async function stopBb({ child }) {
   if (groupAlive(child.pid)) signal("SIGKILL");
 }
 
-async function ensureBb({ dataDir, bbVersion }) {
+let interrupted = false;
+
+/** Null when the running bb is the version asked for, otherwise why not. */
+export function versionProblem(asked, running) {
+  if (!asked || asked === running) return null;
+  return `The throwaway bb at ${SERVER_URL} runs ${running ?? "an unknown version"}, not ${asked}. Stop it first, so this script can start ${asked}.`;
+}
+
+async function ensureBb({ dataDir, bbVersion, keep }) {
   const existing = await getServerConfig();
   if (existing) {
     assertThrowawayServer(existing, dataDir);
+    const problem = versionProblem(bbVersion, readRuntime(dataDir)?.version);
+    if (problem) throw new Error(problem);
     console.log(`Using the throwaway bb at ${SERVER_URL} (data ${dataDir})`);
     return null;
   }
@@ -261,7 +267,7 @@ async function ensureBb({ dataDir, bbVersion }) {
   mkdirSync(join(dataDir, "logs"), { recursive: true });
   const logFile = join(dataDir, "logs", "live-check-bb.log");
   const fd = openSync(logFile, "w");
-  const child = spawn("npx", ["--yes", `bb-app@${bbVersion}`, "--data-dir", dataDir, "--server-port", String(SERVER_PORT), "--host-daemon-port", String(HOST_DAEMON_PORT), "--no-in-app-updates"], {
+  const child = spawn("npx", ["--yes", `bb-app@${bbVersion ?? DEFAULT_BB_VERSION}`, "--data-dir", dataDir, "--server-port", String(SERVER_PORT), "--host-daemon-port", String(HOST_DAEMON_PORT), "--no-in-app-updates"], {
     cwd: repoRoot,
     env: { ...process.env, BB_SERVER_URL: SERVER_URL, BB_DATA_DIR: dataDir },
     stdio: ["ignore", fd, fd],
@@ -272,6 +278,15 @@ async function ensureBb({ dataDir, bbVersion }) {
   child.once("exit", () => (exited = true));
   child.once("error", () => (exited = true));
   if (process.platform !== "win32") child.unref();
+  // bb runs in its own process group, so Ctrl-C does not reach it.
+  if (!keep)
+    for (const [name, code] of [["SIGINT", 130], ["SIGTERM", 143]])
+      process.once(name, async () => {
+        interrupted = true;
+        console.log("\nStopping the throwaway bb");
+        await stopBb({ child });
+        process.exit(code);
+      });
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
     await sleep(500);
@@ -316,13 +331,7 @@ async function installPlugins({ dataDir, bbVersion }) {
   const tasks = plugins.find((plugin) => plugin.id === "tasks");
   if (!tasks) bbCli(["plugin", "install", "tasks", "--yes"], { dataDir, bbVersion });
   else if (!tasks.enabled) bbCli(["plugin", "enable", "tasks"], { dataDir, bbVersion });
-  try {
-    bbCli(["plugin", "install", repoRoot, "--yes"], { dataDir, bbVersion });
-  } catch (error) {
-    if (!message(error).includes("already installed")) throw error;
-    bbCli(["plugin", "remove", "channels"], { dataDir, bbVersion });
-    bbCli(["plugin", "install", repoRoot, "--yes"], { dataDir, bbVersion });
-  }
+  bbCli(["plugin", "install", repoRoot, "--yes"], { dataDir, bbVersion });
   plugins = list();
   for (const id of ["tasks", "channels"]) {
     let plugin = plugins.find((each) => each.id === id);
@@ -365,7 +374,9 @@ async function ensureEverything(providerId, model, reasoningLevel) {
   const find = async () => (await rpc("list", null)).channels.find((channel) => channel.id === "everything");
   let everything = await find();
   if (!everything) throw new Error("Everything is missing from the throwaway bb.");
-  if (everything.threadId) await ensureIdle(everything.threadId, "Everything's chat");
+  // A chat that failed in an earlier run stays failed, so it gets a new one below.
+  const failed = everything.status === "failed";
+  if (everything.threadId && !failed) await ensureIdle(everything.threadId, "Everything's chat");
   const settings = {
     name: "Everything",
     purpose: "",
@@ -380,8 +391,8 @@ async function ensureEverything(providerId, model, reasoningLevel) {
     closeFinished: false,
   };
   const oldThread = everything.threadId;
-  const switching = oldThread !== null && everything.providerId !== providerId;
-  let saved = await rpc("save", { id: "everything", settings, newChat: switching });
+  const newChat = oldThread !== null && (failed || everything.providerId !== providerId);
+  let saved = await rpc("save", { id: "everything", settings, newChat });
   if (saved.result === "needs-new-chat") saved = await rpc("save", { id: "everything", settings, newChat: true });
   if (!oldThread) {
     await rpc("start_chat", { id: "everything" });
@@ -389,8 +400,8 @@ async function ensureEverything(providerId, model, reasoningLevel) {
       const current = await find();
       return current.threadId ? { done: true, value: current } : { done: false, note: "no chat yet" };
     }, 500);
-  } else if (switching) {
-    everything = await waitFor("Everything to switch agent", 240_000, async () => {
+  } else if (saved.result === "switching") {
+    everything = await waitFor("Everything to start a new chat", 240_000, async () => {
       const current = await find();
       if (current.threadId && current.threadId !== oldThread && current.providerId === providerId && !["switching", "none"].includes(current.status))
         return { done: true, value: current };
@@ -449,7 +460,7 @@ class StepFailed extends Error {}
 
 async function checkAgent(agentKey) {
   const agent = AGENTS[agentKey];
-  const record = { agent: agentKey, label: agent.label, steps: [], ok: false };
+  const record = { channel: null, ok: false };
   console.log(`\n${agent.label} (${agent.providerId})`);
   let everythingThread = null;
   let channel = null;
@@ -459,14 +470,10 @@ async function checkAgent(agentKey) {
   const run = async (name, fn) => {
     try {
       const detail = await fn();
-      record.steps.push({ ok: true, name, detail });
       console.log(`  ok   ${name}${detail ? `: ${detail}` : ""}`);
       return detail;
     } catch (error) {
-      const reason = message(error);
-      record.steps.push({ ok: false, name, detail: reason });
-      record.error = reason;
-      console.log(`  FAIL ${name}: ${reason}`);
+      console.log(`  FAIL ${name}: ${message(error)}`);
       throw new StepFailed();
     }
   };
@@ -492,7 +499,6 @@ async function checkAgent(agentKey) {
       if (started.length > 1) throw new Error(`Expected one task in ${channel.name}, found ${started.length}: ${started.map((each) => each.key).join(", ")}.`);
       task = started[0];
       if (!task.key || !task.threadId) throw new Error(`The task has no key or chat yet (${task.error ?? "no error message"}).`);
-      record.task = task;
       return `${task.key}: ${task.title}`;
     });
 
@@ -517,9 +523,7 @@ async function checkAgent(agentKey) {
         const found = completedRows(rows, task.threadId).find((each) => each.createdAt >= requestSince);
         return found ? { done: true, value: found } : { done: false, note: "no completed result yet" };
       }, 1500);
-      const rows = await waitTurn(channel.threadId, row.createdAt, `${channel.name}'s reply to ${task.key}`, 120_000);
-      if (!rows.some((each) => each.kind === "conversation" && each.role === "assistant" && each.createdAt >= row.createdAt))
-        throw new Error("The result arrived, but the channel chat did not reply to it.");
+      await waitTurn(channel.threadId, row.createdAt, `${channel.name}'s reply to ${task.key}`, 120_000);
       return `completed message in ${channel.threadId}`;
     });
 
@@ -528,6 +532,9 @@ async function checkAgent(agentKey) {
       const renamed = `${channel.name} renamed`;
       const saved = await rpc("save", { id: channel.id, settings: settingsFrom(channel, { name: renamed }), newChat: false });
       if (saved.result !== "saved") throw new Error(`Renaming the channel returned ${saved.result}.`);
+      // refresh_chat also says "updated" when there was nothing to do, and Pi's chat looks the same either way.
+      if (!(await rpc("list", null)).channels.find((each) => each.id === channel.id)?.outdated)
+        throw new Error("Renaming the channel did not mark its chat as outdated. If its Hearth page is open, close it, because the page updates the chat too.");
       await waitFor(`${channel.name}'s chat to update`, 60_000, async () => {
         const result = await rpc("refresh_chat", { id: channel.id });
         return result.updated ? { done: true, value: true } : { done: false, note: "the chat is busy" };
@@ -587,9 +594,7 @@ async function checkAgent(agentKey) {
         const found = completedRows(rows, task.threadId).find((each) => each.createdAt >= followSince);
         return found ? { done: true, value: found } : { done: false, note: "no new result in the channel chat yet" };
       }, 1500);
-      const rows = await waitTurn(channel.threadId, row.createdAt, `${channel.name}'s reply to the new result`, 120_000);
-      if (!rows.some((each) => each.kind === "conversation" && each.role === "assistant" && each.createdAt >= row.createdAt))
-        throw new Error("The new result arrived, but the channel chat did not reply to it.");
+      await waitTurn(channel.threadId, row.createdAt, `${channel.name}'s reply to the new result`, 120_000);
       const taskThread = await getThread(task.threadId);
       if (taskThread.parentThreadId !== channel.threadId)
         throw new Error(`${task.key}'s chat reports to ${taskThread.parentThreadId ?? "nothing"} instead of ${channel.threadId}.`);
@@ -599,11 +604,7 @@ async function checkAgent(agentKey) {
 
     record.ok = true;
   } catch (error) {
-    if (!(error instanceof StepFailed)) {
-      record.error = message(error);
-      record.steps.push({ ok: false, name: "unexpected error", detail: record.error });
-      console.log(`  FAIL ${record.error}`);
-    }
+    if (!(error instanceof StepFailed)) console.log(`  FAIL ${message(error)}`);
   }
   return record;
 }
@@ -615,8 +616,8 @@ async function main() {
       `Runs one real task from Everything to its result, updates the channel's chat and follows up on the task.\n\n` +
         `Usage: node scripts/live-check.mjs [claude|pi|all] [--keep] [--bb-version <version>]\n\n` +
         `  claude, pi, all   Agents to check (default: both)\n` +
-        `  --keep            Leave the throwaway bb running and its channels in place\n` +
-        `  --bb-version      bb version to start when no throwaway bb is running (default: ${process.env.BB_VERSION || DEFAULT_BB_VERSION})\n\n` +
+        `  --keep            Leave the throwaway bb running and its channels in place, also when all passes\n` +
+        `  --bb-version      bb version to check; stops if another version is already running (default: ${process.env.BB_VERSION || DEFAULT_BB_VERSION})\n\n` +
         `Starts or reuses the throwaway bb at ${SERVER_URL} with data in ${throwawayDir()}. Never uses the everyday bb.`,
     );
     return;
@@ -625,12 +626,14 @@ async function main() {
   const problem = throwawayProblem({ url: SERVER_URL, dataDir });
   if (problem) throw new Error(problem);
   let started = null;
+  let leave = args.keep;
   const results = [];
   try {
-    started = await ensureBb({ dataDir, bbVersion: args.bbVersion });
+    started = await ensureBb({ dataDir, bbVersion: args.bbVersion, keep: args.keep });
     const runtime = readRuntime(dataDir);
-    console.log(`Hearth live check — bb ${runtime?.version ?? args.bbVersion} — throwaway data ${dataDir}`);
-    await installPlugins({ dataDir, bbVersion: args.bbVersion });
+    const bbVersion = runtime?.version ?? args.bbVersion ?? DEFAULT_BB_VERSION;
+    console.log(`Hearth live check, bb ${bbVersion}, throwaway data ${dataDir}`);
+    await installPlugins({ dataDir, bbVersion });
     for (const agentKey of args.agents) {
       const record = await checkAgent(agentKey);
       results.push(record);
@@ -638,20 +641,21 @@ async function main() {
         if (record.ok) {
           await rpc("delete_channel", { id: record.channel.id }).catch((error) => console.log(`  note: could not remove ${record.channel.name}: ${message(error)}`));
         } else {
-          console.log(`  left ${record.channel.name} (${record.channel.id}, chat ${record.channel.threadId}) in the throwaway bb to inspect`);
+          console.log(`  left ${record.channel.name} (${record.channel.id}, chat ${record.channel.threadId}) in the throwaway bb to inspect, until the next run`);
         }
       } else if (record.channel && args.keep) {
         console.log(`  kept ${record.channel.name} (${record.channel.id}, chat ${record.channel.threadId}) in the throwaway bb`);
       }
     }
   } finally {
-    if (started && !args.keep) await stopBb(started);
+    leave = args.keep || results.some((record) => !record.ok);
+    if (started && !leave) await stopBb(started);
   }
   const passed = results.filter((record) => record.ok).length;
   console.log(`\n${passed} of ${results.length} agents passed`);
   console.log(`Logs: ${join(dataDir, "logs")} (bb server and host daemon)`);
   console.log(`      ${join(dataDir, "logs", "live-check-bb.log")} (output of the bb this script starts)`);
-  if (started && args.keep) console.log(`Left the throwaway bb running at ${SERVER_URL}.`);
+  if (started && leave && !interrupted) console.log(`Left the throwaway bb running at ${SERVER_URL}. Stop it with: kill -- -${started.child.pid}`);
   if (passed !== results.length) {
     console.log(`Hearth log: BB_SERVER_URL=${SERVER_URL} ${join(dataDir, "bin", "bb")} plugin logs channels`);
     process.exitCode = 1;

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { completedRows, DEFAULT_BB_VERSION, isTaskResultRow, parseArgs, resultArrived, SERVER_URL, throwawayProblem, updateProblems } from "./live-check.mjs";
+import { completedRows, isTaskResultRow, parseArgs, SERVER_URL, throwawayProblem, updateProblems, versionProblem } from "./live-check.mjs";
 
 let scratch;
 afterEach(() => {
@@ -11,7 +11,7 @@ afterEach(() => {
 });
 
 test("parseArgs picks both agents by default and accepts one, all and the flags", () => {
-  expect(parseArgs([], {})).toEqual({ agents: ["claude", "pi"], keep: false, bbVersion: DEFAULT_BB_VERSION, help: false });
+  expect(parseArgs([], {})).toEqual({ agents: ["claude", "pi"], keep: false, bbVersion: null, help: false });
   expect(parseArgs(["pi"], {})).toMatchObject({ agents: ["pi"], keep: false });
   expect(parseArgs(["all"], {})).toMatchObject({ agents: ["claude", "pi"] });
   expect(parseArgs(["--keep", "claude", "--bb-version", "0.53.0"], {})).toMatchObject({ agents: ["claude"], keep: true, bbVersion: "0.53.0" });
@@ -19,6 +19,13 @@ test("parseArgs picks both agents by default and accepts one, all and the flags"
   expect(parseArgs(["--help"], {})).toMatchObject({ help: true });
   expect(() => parseArgs(["codex"], {})).toThrow("Unknown argument");
   expect(() => parseArgs(["--bb-version"], {})).toThrow("needs a version");
+});
+
+test("a running bb must be the version that was asked for", () => {
+  expect(versionProblem(null, "0.52.1")).toBeNull();
+  expect(versionProblem("0.53.0", "0.53.0")).toBeNull();
+  expect(versionProblem("0.53.0", "0.52.1")).toContain("runs 0.52.1, not 0.53.0");
+  expect(versionProblem("0.53.0", undefined)).toContain("unknown version");
 });
 
 test("throwawayProblem allows the throwaway pair and refuses anything else", () => {
@@ -58,10 +65,6 @@ test("only completed results for the named task chat count", () => {
     { kind: "conversation", role: "user", createdAt: 30, systemMessageKind: "child-completed", mentions: [{ resource: { threadId: "thr_a" } }] },
   ];
   expect(completedRows(rows, "thr_a").map((row) => row.createdAt)).toEqual([5, 30]);
-  expect(resultArrived(rows, "thr_a", 5)).toBe(true);
-  expect(resultArrived(rows, "thr_a", 6)).toBe(true);
-  expect(resultArrived(rows, "thr_a", 31)).toBe(false);
-  expect(resultArrived(rows, "thr_c", 0)).toBe(false);
   expect(isTaskResultRow({ kind: "conversation", text: "hi @thread:thr_a completed: x" }, "thr_a")).toBe(true);
 });
 
