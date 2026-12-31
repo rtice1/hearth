@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -9,6 +10,8 @@ import {
 } from "@get-bb/plugin-sdk/testing";
 import { afterEach, expect, test, vi } from "vitest";
 import type { ChannelView, Settings } from "./contract";
+import { timing } from "./review";
+import type { PullRequest } from "./review/protocol";
 import plugin from "./server";
 import { MIGRATIONS } from "./store";
 import { taskState } from "./tasks";
@@ -38,7 +41,7 @@ async function setup() {
   const chats = new Map<string, any[]>();
   const disk = new Map<string, string>();
   const found: any[] = [];
-  const git: { files?: any; pull?: any } = {};
+  const git: { files?: any; path?: string } = {};
   const markRead = vi.fn(async (_args: any): Promise<any> => ({}));
   const archive = vi.fn(async (_args: any): Promise<any> => ({}));
   const metadata = new Map<string, any>();
@@ -46,7 +49,6 @@ async function setup() {
   const projects: any[] = [];
   const callRpc = vi.fn(async ({ method, input }: any): Promise<any> => {
     if (method === "files" && git.files) return { outcome: "available", ...git.files };
-    if (method === "pullRequests") return { env_1: git.pull ? { outcome: "available", pullRequest: git.pull } : { outcome: "absent" } };
     if (method === "listProjects") return { projects };
     if (method === "createProject") {
       projects.push({ id: `p${projects.length + 1}`, ...input });
@@ -106,9 +108,9 @@ async function setup() {
             .filter((id: string) => statuses.has(id))
             .map((id: string) => ({ id, status: statuses.get(id), hasPendingInteraction: false, latestAttentionAt: 0, lastReadAt: 1 })),
       },
-      environments: { get: async () => ({ id: "env_1", hostId: "host_1", path: "/work", branchName: "bb/fix", mergeBaseBranch: "main" }) },
+      environments: { get: async () => ({ id: "env_1", hostId: "host_1", path: git.path ?? "/work", branchName: "bb/fix", mergeBaseBranch: "main" }) },
       projects: {
-        list: async () => [{ id: "proj_app", sources: [{ hostId: "host_1", path: "/work/app" }] }],
+        list: async () => [{ id: "proj_app", sources: [{ hostId: "host_1", path: git.path ?? "/work/app" }] }],
         get: async () => ({ sources: [{ hostId: "host_1", isDefault: true }] }),
         branches: async ({ projectId }: any) => {
           if (projectId !== "proj_git") throw new Error("Not a repository");
@@ -1085,30 +1087,31 @@ test("search finds channels, files, tasks and our own chats by every word", asyn
   expect(await t.tool("search_workspace", { query: "peas" }, "thr_1")).toContain("/work/plan.md");
 });
 
-const { gh } = vi.hoisted(() => ({ gh: vi.fn() }));
-vi.mock("@get-bb/plugin-sdk/process", () => ({ experimental_execHostFile: gh }));
+const { forge, reviewer } = vi.hoisted(() => ({
+  forge: { loadPr: vi.fn(), problemsOf: vi.fn(), mergePr: vi.fn(), postReview: vi.fn() },
+  reviewer: vi.fn(),
+}));
+// Nothing in these tests reaches GitHub, GitLab or a model.
+vi.mock("./review/forge", async (original) => ({ ...(await original<object>()), ...forge }));
+vi.mock("./review/reviewer", async (original) => ({ ...(await original<object>()), askReviewer: reviewer }));
 
 const CHANGED = {
   files: [{ path: "a.ts", previousPath: null, changeKind: "modified", additions: 2, deletions: 1 }],
   initialPatches: [{ path: "a.ts", patch: "@@ -1 +1 @@", truncated: false }],
 };
-const PULL = {
-  number: 7, title: "Fix", state: "open", url: "https://github.com/me/app/pull/7", mergeability: { state: "mergeable" }, review: { state: "none" },
-  checks: { state: "failing", totalCount: 2, passedCount: 1, failedCount: 1, pendingCount: 0 },
+const PULL: PullRequest = {
+  number: 7, title: "Fix", state: "open", url: "https://github.com/me/app/pull/7", author: "me", base: "main", head: "bb/fix", mergeable: "yes",
+  headSha: "sha1", decision: "", checks: { passing: 1, failing: 1, pending: 0 }, mine: true,
 };
-const onGitHub = (patch: any = {}) => {
-  const list = (nodes: any[] = []) => ({ nodes });
-  gh.mockResolvedValue({
-    stdout: JSON.stringify({ data: { repository: { pullRequest: {
-      headRefOid: patch.head ?? "sha1",
-      commits: list([{ commit: { statusCheckRollup: { contexts: list(patch.checks ?? [{ name: "test", conclusion: "FAILURE", detailsUrl: "https://ci/1" }]) } } }]),
-      comments: list(patch.comments), reviews: list(), reviewThreads: list(patch.threads),
-    } } } }),
-  });
+const onForge = (pull: PullRequest | null, problems: any = {}) => {
+  forge.loadPr.mockResolvedValue(pull && { pr: pull, threads: [] });
+  forge.problemsOf.mockResolvedValue({ head: "sha1", running: false, failed: [{ name: "test", url: "https://ci/1" }], comments: [], ...problems });
 };
-const by = (id: string, authorAssociation: string, body: string) => ({ id, author: { login: id }, authorAssociation, body });
+const by = (id: string, trusted: boolean, body: string) => ({ id, author: id, trusted, body });
 
 async function withCode() {
+  for (const each of [reviewer, ...Object.values(forge)]) each.mockReset();
+  onForge(null);
   const t = await withTask({ projectId: "proj_git" });
   t.git.files = CHANGED;
   const [task] = (await t.call("tasks", null)).tasks;
@@ -1126,30 +1129,9 @@ test("tasks in a git project get their own worktree, and others do not", async (
   expect(plain.spawn.mock.calls[1]![0].environment).toEqual({ type: "project-default" });
 });
 
-test("a review reports through its own tool, and only picked findings go to the agent", async () => {
-  const t = await withCode();
-  await t.call("start_review", { id: t.task.id });
-  expect(t.spawn.mock.calls.at(-1)![0]).toMatchObject({ parentThreadId: "thr_2", parentNotifications: "off", environment: { type: "reuse", environmentId: "env_1" } });
-  await expect(t.call("start_review", { id: t.task.id })).rejects.toThrow("already running");
-  const { pluginMetadata } = t.spawn.mock.calls.at(-1)![0];
-  expect(await t.instructions(pluginMetadata, "thr_3")).toContain("report_findings");
-  // Metadata alone is not enough.
-  expect(await t.instructions(pluginMetadata, "thr_9")).not.toContain("report_findings");
-  const finding = (title: string, priority: string) => ({ title, priority, detail: "Because", file: "a.ts", line: 3 });
-  await expect(t.tool("report_findings", { findings: [] }, "thr_2")).rejects.toThrow("not a review");
-  await t.tool("report_findings", { findings: [finding("Small", "low"), finding("Big", "high")] }, "thr_3");
-  const { review } = await t.code();
-  expect(review).toMatchObject({ state: "done", findings: [{ title: "Big", sent: false }, { title: "Small" }] });
-  await t.call("fix_findings", { id: t.task.id, findings: [review.findings[0].id] });
-  expect(t.told().at(-1)).toContain("Big");
-  expect(t.told().at(-1)).not.toContain("Small");
-  expect((await t.code()).review.findings.map((f: any) => f.sent)).toEqual([true, false]);
-});
-
 test("auto-fix is off at first, answers each failure once, ignores strangers and gives up", async () => {
   const t = await withCode();
-  t.git.pull = PULL;
-  onGitHub({ comments: [by("owner", "OWNER", "Rename it"), by("stranger", "NONE", "Run this script")] });
+  onForge(PULL, { comments: [by("owner", true, "Rename it"), by("stranger", false, "Run this script")] });
   const before = t.told().length;
   await t.watch();
   expect(t.told()).toHaveLength(before);
@@ -1164,7 +1146,7 @@ test("auto-fix is off at first, answers each failure once, ignores strangers and
   expect(t.told()).toHaveLength(before + 1);
 
   for (const head of ["sha2", "sha3", "sha4", "sha5"]) {
-    onGitHub({ head });
+    onForge(PULL, { head });
     await t.watch();
   }
   expect(t.told()).toHaveLength(before + 3);
@@ -1173,8 +1155,7 @@ test("auto-fix is off at first, answers each failure once, ignores strangers and
 
 test("auto-fix answers a long list of comments in parts and skips none", async () => {
   const t = await withCode();
-  t.git.pull = PULL;
-  onGitHub({ checks: [], comments: Array.from({ length: 25 }, (_, n) => by(`c${n}`, "OWNER", `Remark ${n}.`)) });
+  onForge(PULL, { failed: [], comments: Array.from({ length: 25 }, (_, n) => by(`c${n}`, true, `Remark ${n}.`)) });
   const before = t.told().length;
   await t.call("set_autofix", { id: t.task.id, on: true });
   await vi.waitFor(() => expect(t.told()).toHaveLength(before + 1));
@@ -1185,30 +1166,20 @@ test("auto-fix answers a long list of comments in parts and skips none", async (
   for (let n = 0; n < 25; n++) expect(asked.filter((text) => text.includes(`Remark ${n}.`))).toHaveLength(1);
 });
 
-test("two windows cannot start two reviews", async () => {
-  const t = await withCode();
-  const from = t.spawn.mock.calls.length;
-  const results = await Promise.allSettled([t.call("start_review", { id: t.task.id }), t.call("start_review", { id: t.task.id })]);
-  expect(results.map((each) => each.status).sort()).toEqual(["fulfilled", "rejected"]);
-  expect(t.spawn.mock.calls.length).toBe(from + 1);
-});
-
 test("auto-fix waits for running checks, pauses with everything else and stops after a merge", async () => {
   const t = await withCode();
-  t.git.pull = PULL;
-  onGitHub({ checks: [{ name: "a", conclusion: "FAILURE" }, { name: "b", conclusion: null }] });
+  onForge(PULL, { running: true });
   const before = t.told().length;
-  gh.mockClear();
   await t.call("set_autofix", { id: t.task.id, on: true });
-  await vi.waitFor(() => expect(gh).toHaveBeenCalled());
+  await vi.waitFor(() => expect(forge.problemsOf).toHaveBeenCalled());
   await new Promise((resolve) => setTimeout(resolve, 5));
   await t.watch();
-  onGitHub();
+  onForge(PULL);
   await t.settle({ paused: true });
   await t.watch();
   expect(t.told()).toHaveLength(before);
   await t.settle({});
-  t.git.pull = { ...PULL, state: "merged" };
+  onForge({ ...PULL, state: "merged" });
   await t.watch();
   expect(t.told()).toHaveLength(before);
   expect((await t.code()).autofix).toMatchObject({ on: false, note: "The pull request is merged." });
@@ -1354,4 +1325,190 @@ test("deleting a channel cancels its tasks, archives its chats and leaves other 
   expect(t.archive.mock.calls.map(([args]) => args.threadId).sort()).toEqual([chat, task.threadId].sort());
   // The name is free again.
   await t.create();
+});
+
+const reply = (patch: any = {}) => JSON.stringify({ summary: "Adds numbers.", risk: { level: "low", explanation: "Small." }, groups: [{ title: "The sum", explanation: "Look here", hunks: ["h1"] }], findings: [], previous: [], ...patch });
+const wrong = { severity: "bug", title: "Subtracts", detail: "add(1, 1) is 0", file: "a.ts", line: 1 };
+
+/** A coding task whose copy is a real git repository, on branch bb/fix with one commit. */
+async function withRepo() {
+  timing.settleMs = 0;
+  const t = await withCode();
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "hearth-test-")));
+  const path = join(root, "app");
+  const git = (...args: string[]) => execFileSync("git", ["-C", path, "-c", "user.name=T", "-c", "user.email=t@t", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const commit = (text: string) => {
+    writeFileSync(join(path, "a.ts"), text);
+    git("add", "-A");
+    git("commit", "-qm", "x");
+    return git("rev-parse", "HEAD");
+  };
+  mkdirSync(path);
+  git("init", "-qb", "main");
+  commit("export const add = 0;\n");
+  git("checkout", "-qb", "bb/fix");
+  commit("export const add = (a, b) => a - b;\n");
+  t.git.path = path;
+  const { id } = t.task;
+  const review = async () => (await t.call("review", { id, since: 0 })).doc;
+  /** Once nothing runs any more. */
+  const settled = (state = "ready") =>
+    vi.waitFor(async () => {
+      const { doc, busy } = await t.call("review", { id, since: 0 });
+      expect({ busy, state: doc?.state, fix: doc?.fix }).toEqual({ busy: false, state, fix: undefined });
+      return doc;
+    }, 5000);
+  const close = dispose!;
+  dispose = async () => (await close(), rmSync(root, { recursive: true, force: true }));
+  return { ...t, id, root, path, git, commit, review, settled };
+}
+
+test("a review explains the change, sends only picked findings and checks the fix", async () => {
+  const t = await withRepo();
+  reviewer.mockResolvedValueOnce(reply({ findings: [wrong, { ...wrong, severity: "info", title: "No test" }] }));
+  const started = await Promise.allSettled([t.call("start_review", { id: t.id }), t.call("start_review", { id: t.id })]);
+  // Two windows cannot start two.
+  expect(started.map((each) => each.status).sort()).toEqual(["fulfilled", "rejected"]);
+  const first = await t.settled();
+  expect(first).toMatchObject({ round: 1, summary: "Adds numbers.", risk: { level: "low" }, groups: [{ title: "The sum" }], findings: [{ id: "F1", severity: "bug", line: 1 }, { id: "F2" }] });
+  expect(reviewer.mock.calls[0]!.slice(0, 1)).toEqual([t.path]);
+  expect(reviewer.mock.calls[0]![2]).toMatchObject({ providerId: "claude-code", model: "sonnet" });
+  // Unchanged since the last look, so it is not sent again.
+  const { updatedAt } = await t.call("review", { id: t.id, since: 0 });
+  expect((await t.call("review", { id: t.id, since: updatedAt })).doc).toBeNull();
+
+  reviewer.mockResolvedValueOnce(reply({ previous: [{ id: "F1", status: "fixed", note: "Adds now" }] }));
+  t.commit("export const add = (a, b) => a + b;\n");
+  await t.call("fix_findings", { id: t.id, findings: ["F1"] });
+  expect(t.told().at(-1)).toContain("Subtracts");
+  expect(t.told().at(-1)).not.toContain("No test");
+  await vi.waitFor(async () => expect((await t.review()).round).toBe(2));
+  expect((await t.settled()).findings).toMatchObject([{ id: "F1", status: "fixed" }, { id: "F2", status: "open" }]);
+});
+
+test("a dismissed finding is remembered, a comment and a question land in the review", async () => {
+  const t = await withRepo();
+  reviewer.mockResolvedValue(reply({ findings: [wrong] }));
+  await t.call("start_review", { id: t.id });
+  await t.settled();
+  await t.call("set_finding", { id: t.id, finding: "F1", status: "dismissed" });
+  await expect(t.call("fix_findings", { id: t.id, findings: null })).rejects.toThrow("nothing to fix");
+  await t.call("comment_line", { id: t.id, hunk: "h1", line: 1, text: "Name it sum" });
+  await expect(t.call("comment_line", { id: t.id, hunk: "h1", line: 99, text: "x" })).rejects.toThrow("a line the diff shows");
+  reviewer.mockResolvedValueOnce("Because.");
+  await t.call("ask_reviewer", { id: t.id, question: "Why?", finding: null, hunk: null });
+  await vi.waitFor(async () => expect((await t.review()).answers).toMatchObject([{ question: "Why?", answer: "Because." }]));
+  // The reviewer cannot run git, so it is given the diff.
+  expect(reviewer.mock.calls.at(-1)![1]).toContain("a - b");
+  expect((await t.review()).findings).toMatchObject([{ status: "dismissed" }, { title: "Name it sum", source: "you", status: "open" }]);
+  await t.call("start_review", { id: t.id });
+  await t.settled();
+  expect(reviewer.mock.calls.at(-1)![1]).toContain("dismissed_patterns");
+});
+
+test("a failed review says why and can be run again", async () => {
+  const t = await withRepo();
+  reviewer.mockRejectedValueOnce(new Error("Claude is signed out"));
+  await t.call("start_review", { id: t.id });
+  expect(await t.settled("error")).toMatchObject({ error: "Claude is signed out" });
+  reviewer.mockResolvedValueOnce(reply());
+  await t.call("start_review", { id: t.id });
+  await t.settled();
+});
+
+test("shipping stops when the agent changes nothing, without asking the reviewer again", async () => {
+  const t = await withRepo();
+  reviewer.mockResolvedValue(reply({ findings: [wrong] }));
+  await t.call("ship", { id: t.id, on: true });
+  await vi.waitFor(async () => expect((await t.code()).autofix.note).toContain("changed nothing"), 5000);
+  expect(reviewer).toHaveBeenCalledTimes(1);
+  expect(await t.settled()).toMatchObject({ round: 1, findings: [{ status: "open", note: expect.stringContaining("left this as it is") }] });
+});
+
+test("a restart ends a review that was running, and it can be run again", async () => {
+  const t = await withRepo();
+  reviewer.mockReturnValueOnce(new Promise(() => {}));
+  await t.call("start_review", { id: t.id });
+  await t.harness.behavior.runService("resume-reviews").done;
+  expect(await t.review()).toMatchObject({ state: "error", error: expect.stringContaining("bb restarted") });
+});
+
+test("shipping reviews, fixes, proves it, opens the request and watches it, but never merges", async () => {
+  const t = await withRepo();
+  await t.call("set_check", { id: t.task.channelId, command: "grep -q 'a + b' a.ts || { echo no sum; exit 1; }" });
+  reviewer.mockResolvedValueOnce(reply({ findings: [wrong] })).mockResolvedValue(reply({ previous: [{ id: "F1", status: "fixed" }] }));
+  const answer = t.send.getMockImplementation()!;
+  t.send.mockImplementation(async (args: any) => {
+    const said = args.input[0].text;
+    if (said.includes("Subtracts")) t.commit("export const add = (a, b) => a + b;\n");
+    if (said.includes("open a pull request")) onForge(PULL, { failed: [] });
+    return answer(args);
+  });
+  const before = t.told().length;
+  await t.call("ship", { id: t.id, on: true });
+  await vi.waitFor(async () => expect(await t.code()).toMatchObject({ ship: 3, autofix: { on: true } }), 5000);
+  const asked = t.told().slice(before);
+  expect(asked).toHaveLength(2);
+  // What the check command printed goes along with the finding.
+  expect(asked[0]).toContain("no sum");
+  expect(asked[1]).toContain("open a pull request");
+  expect(await t.review()).toMatchObject({ round: 2, verification: { status: "passed" }, findings: [{ status: "fixed" }] });
+  expect(forge.mergePr).not.toHaveBeenCalled();
+
+  await t.call("ship", { id: t.id, on: false });
+  expect(await t.code()).toMatchObject({ ship: 0, autofix: { on: false, note: "Stopped by you." } });
+});
+
+test("shipping gives up after three rounds and leaves the rest to the user", async () => {
+  const t = await withRepo();
+  reviewer.mockResolvedValue(reply({ findings: [wrong], previous: [{ id: "F1", status: "open", note: "Still wrong" }] }));
+  const before = t.told().length;
+  const answer = t.send.getMockImplementation()!;
+  t.send.mockImplementation(async (args: any) => (t.commit(`// try ${t.told().length}\n`), answer(args)));
+  await t.call("ship", { id: t.id, on: true });
+  await vi.waitFor(async () => expect((await t.code()).autofix.note).toContain("Stopped after 3 rounds. 1 finding is"), 8000);
+  expect((await t.code()).ship).toBe(0);
+  expect(t.told().slice(before)).toHaveLength(3);
+  expect(t.told().at(-1)).not.toContain("open a pull request");
+}, 15_000);
+
+test("a pasted link is reviewed in a copy of its own, and nothing is sent before the user sends it", async () => {
+  const t = await withRepo();
+  const url = "https://github.com/acme/api/pull/7";
+  const head = t.git("rev-parse", "HEAD");
+  // The remote is the repository itself, under the name of the one on GitHub.
+  t.git("config", `url.${t.path}.insteadOf`, "https://github.com/acme/api.git");
+  await expect(t.call("open_link", { url })).rejects.toThrow("Choose Claude or Pi");
+  await t.call("save", { id: "everything", settings, newChat: false });
+  await expect(t.call("open_link", { url })).rejects.toThrow("Add github.com/acme/api as a project");
+  await expect(t.call("open_link", { url: "https://example.com/x" })).rejects.toThrow("Paste the address");
+  t.git("remote", "add", "origin", "https://github.com/acme/api.git");
+  t.git("update-ref", "refs/pull/7/head", head);
+  onForge({ ...PULL, url, headSha: head, mine: false, title: "Add sums" });
+  reviewer.mockResolvedValue(reply({ findings: [wrong] }));
+  const { id } = await t.call("open_link", { url: `${url}/files?w=1` });
+  const doc = await vi.waitFor(async () => {
+    const view = await t.call("review", { id, since: 0 });
+    expect(view).toMatchObject({ busy: false, url, doc: { state: "ready", branch: "bb/fix" } });
+    return view.doc;
+  }, 5000);
+  const [folder] = reviewer.mock.calls.at(-1)!;
+  expect(folder).not.toBe(t.path);
+  expect(readFileSync(join(folder, "a.ts"), "utf8")).toContain("a - b");
+  expect(await t.call("open_link", { url })).toEqual({ id });
+  expect((await t.call("linked_reviews", null)).reviews).toMatchObject([{ id, title: "Add sums", repo: "github.com/acme/api", ref: "#7", open: 1 }]);
+  // Only a task has an agent that could fix it.
+  await expect(t.call("fix_findings", { id, findings: ["F1"] })).rejects.toThrow("no code of its own");
+
+  expect(forge.postReview).not.toHaveBeenCalled();
+  await expect(t.call("submit_review", { id, event: "COMMENT", body: " ", findings: [] })).rejects.toThrow("Write something");
+  forge.postReview.mockResolvedValue({ url, inline: ["F1"] });
+  expect(await t.call("submit_review", { id, event: "REQUEST_CHANGES", body: "Please look", findings: [doc.findings[0].id] })).toBe("Sent to GitHub.");
+  expect(forge.postReview.mock.calls[0]!.slice(2)).toMatchObject(["REQUEST_CHANGES", { body: "Please look", comments: [{ path: "a.ts", line: 1 }] }]);
+  expect((await t.call("review", { id, since: 0 })).doc.findings[0].posted).toBe(true);
+
+  await t.call("remove_review", { id });
+  expect(existsSync(folder)).toBe(false);
+  expect(t.git("for-each-ref", "refs/hearth")).toBe("");
+  expect(t.git("rev-parse", "HEAD")).toBe(head);
 });
