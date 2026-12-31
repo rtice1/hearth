@@ -194,6 +194,11 @@ Choices and findings that differ from PLAN.md.
 - The guide draws the diff itself, because bb's diff takes no clicks on lines. Its colors are simple, line by line. The Files tab still uses bb's diff.
 - Nothing is written on GitHub or GitLab before the user presses a button that says so.
 
+## Live check
+
+- `scripts/live-check.mjs` runs one task from Everything to its result in a channel, updates the channel's chat, and passes a change to the finished task, with Claude and Pi. It starts or reuses the throwaway bb at `http://127.0.0.1:41886` (`~/.bb-hearth-dev`), installs the Tasks plugin and Hearth from this repository, and refuses any other bb. Lost task results and archived task chats only showed up in a real bb, so run it before each bb upgrade.
+- The chat update renames the channel and calls `refresh_chat`: the path that copies a Claude chat and hides the old one, and restarts Pi's session in place. Following up on the task then reopens it and checks that the new result arrives in the current chat. Each run uses the agent's default model, full access in the throwaway bb, and a different trip request so Everything does not treat it as already done.
+
 ## Releases
 
 - A release is a version in `package.json` that has no tag yet. CI makes the tag and the GitHub release after the pull request is merged, so nobody tags by hand.
