@@ -936,7 +936,7 @@ test("a channel's status shows its own finished tasks, however many others finis
 
 test("released database changes stay as they are", () => {
   // Installs skip the ones they already ran, so new ones go at the end. Raise both numbers when a release has new ones.
-  const released = { count: 37, hash: "23c396ea2a9c8f265cd44d9f8ac38434433e8c506baed5c0ef85fb3e5af51ee7" };
+  const released = { count: 39, hash: "3d72bc6f9a085eb20f1223a16e1e3678cf0e596c88bb1f25144b9917cb02cde2" };
   expect(createHash("sha256").update(JSON.stringify(MIGRATIONS.slice(0, released.count))).digest("hex")).toBe(released.hash);
 });
 

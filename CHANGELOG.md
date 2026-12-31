@@ -4,20 +4,21 @@ What changed for people who use Hearth. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
 ### Added
 
 - A task opens beside the chat you were in, or beside the task list, instead of taking the whole page. Its summary is on top, and arrows go to the previous and next task.
 - A task shows its plan: the steps that are done, the one it is on and what comes next. The list shows what a working task is doing, and resting the pointer on a task shows its plan.
 - The sidebar lists channels that work in a project under **Projects**, and open coding tasks under **Sessions**.
 - The task list can be searched, and shows the newest file each task made.
+- A channel's Settings has a new switch, **Close finished tasks automatically**, off by default. Finished simple tasks then go to Done. Coding tasks, and tasks where the agent says something is left for the user, still wait for review.
+- Everything and a channel's chat can pass a change or more instructions to an existing task by its key, such as AB-12. The change goes to the task's own chat, and a finished or in-review task is reopened for it.
 
 ### Changed
 
 - The sidebar is flat: Everything, Tasks, Reviews, Library and Search on top, then channels, groups, projects and sessions. New channel is the plus beside Channels.
 - The task list has **Waiting for you** and **Working** sections, which can be closed, and adding a task moved to the top. The Today tab is gone, because it showed the same tasks as All.
-
-- A channel's Settings has a new switch, **Close finished tasks automatically**, off by default. Finished simple tasks then go to Done. Coding tasks, and tasks where the agent says something is left for the user, still wait for review.
-- Everything and a channel's chat can pass a change or more instructions to an existing task by its key, such as AB-12. The change goes to the task's own chat, and a finished or in-review task is reopened for it.
 
 ### Fixed
 
