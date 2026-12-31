@@ -15,7 +15,7 @@ import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { ChatView } from "./chat-view";
-import { APPEAR, Bar, ChannelIcon, IconButton, messageOf, Problem, Row, SectionLabel, Spinner, Tabs, TOUCH } from "./ui";
+import { APPEAR, Bar, ChannelIcon, IconButton, messageOf, Problem, RightClick, Row, SectionLabel, Spinner, Tabs, TOUCH } from "./ui";
 
 // In the order they are listed: what needs the user comes first.
 const STATES: Record<TaskView["state"], string> = {
@@ -102,6 +102,20 @@ const EMPTY = {
   Resolved: ["Nothing finished yet", "Finished tasks appear here."],
 };
 
+/** What can be done with a task besides opening it. */
+function TaskActions({ task, act }: { task: TaskView; act: (id: string, action: "done" | "cancel" | "retry") => void }) {
+  const navigate = useBbNavigate();
+  const closed = isClosed(task);
+  return (
+    <>
+      {!closed && task.threadId && !["working", "needs-input"].includes(task.state) && <DropdownMenuItem onSelect={() => act(task.id, "done")}>Mark done</DropdownMenuItem>}
+      {!closed && (task.state === "failed" || task.error) && <DropdownMenuItem onSelect={() => act(task.id, "retry")}>Try again</DropdownMenuItem>}
+      {task.threadId && <DropdownMenuItem onSelect={() => navigate.toThread(task.threadId!)}>{task.code ? "Open in bb, with a terminal" : "Open in bb"}</DropdownMenuItem>}
+      {!closed && <DropdownMenuItem variant="destructive" onSelect={() => act(task.id, "cancel")}>Cancel task</DropdownMenuItem>}
+    </>
+  );
+}
+
 /** The parts a task was split into, in the order they were started. */
 function Helpers({ tasks, selectedId, open, className }: { tasks: TaskView[]; selectedId?: string; open: (subPath: string) => void; className?: string }) {
   if (!tasks.length) return null;
@@ -135,6 +149,13 @@ export function TaskList({ tasks, error, channels, channel, selectedId, adding, 
 }) {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Today");
   const planned = useSchedules();
+  const rpc = useRpc<typeof rpcContract>();
+  const [failure, setFailure] = useState<string | null>(null);
+  // The list follows by itself: the server tells every page about a change.
+  const act = (id: string, action: "done" | "cancel" | "retry") => {
+    setFailure(null);
+    rpc.call("task_action", { id, action }).catch((cause) => setFailure(messageOf(cause)));
+  };
   const all = channel.kind === "everything";
   const nameOf = (id: string) => channels.find((c) => c.id === id)?.name;
   const midnight = new Date().setHours(0, 0, 0, 0);
@@ -158,7 +179,7 @@ export function TaskList({ tasks, error, channels, channel, selectedId, adding, 
           <ScheduleList channels={channels} channel={channel} state={planned} />
         ) : (
           <>
-            {error && <Problem>{error}</Problem>}
+            {(error ?? failure) && <Problem>{error ?? failure}</Problem>}
             {!tasks && !error && <ListLoadingPlaceholder label="Loading tasks" />}
             {tasks && !error && shown.length === 0 && !(tab === "Today" && later.length) && (
               <div className="mx-auto flex max-w-64 flex-col items-center gap-1 py-12 text-center text-sm">
@@ -172,23 +193,25 @@ export function TaskList({ tasks, error, channels, channel, selectedId, adding, 
                 const note = [all && nameOf(task.channelId), task.error ?? task.summary].filter(Boolean).join(" \u00b7 ");
                 return (
                   <li key={task.id} className={APPEAR}>
-                    <Row active={task.id === selectedId} onClick={() => open(`task/${task.id}`)}>
-                      <span className="flex h-5 items-center self-start">
-                        <StateIcon state={task.state} />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex gap-2">
-                          <span className="line-clamp-2 min-w-0 flex-1">{task.title}</span>
-                          <time dateTime={new Date(task.updatedAt).toISOString()} className="shrink-0 text-xs leading-5 text-muted-foreground">
-                            {ago(task.updatedAt)}
-                          </time>
+                    <RightClick menu={(!isClosed(task) || task.threadId) && <TaskActions task={task} act={act} />}>
+                      <Row active={task.id === selectedId} onClick={() => open(`task/${task.id}`)}>
+                        <span className="flex h-5 items-center self-start">
+                          <StateIcon state={task.state} />
                         </span>
-                        <span className="block truncate text-xs text-muted-foreground">
-                          <span className={TONE[task.state]}>{STATES[task.state]}</span>
-                          {note && ` \u00b7 ${note}`}
+                        <span className="min-w-0 flex-1">
+                          <span className="flex gap-2">
+                            <span className="line-clamp-2 min-w-0 flex-1">{task.title}</span>
+                            <time dateTime={new Date(task.updatedAt).toISOString()} className="shrink-0 text-xs leading-5 text-muted-foreground">
+                              {ago(task.updatedAt)}
+                            </time>
+                          </span>
+                          <span className="block truncate text-xs text-muted-foreground">
+                            <span className={TONE[task.state]}>{STATES[task.state]}</span>
+                            {note && ` \u00b7 ${note}`}
+                          </span>
                         </span>
-                      </span>
-                    </Row>
+                      </Row>
+                    </RightClick>
                     <Helpers tasks={helpersOf(task.id)} selectedId={selectedId} open={open} className="ml-4 border-l border-border-seam pl-2" />
                   </li>
                 );
@@ -369,8 +392,7 @@ export function TaskPage({ task, helpers, open, onBack, extra, beside, refetch }
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {task.threadId && <DropdownMenuItem onSelect={() => navigate.toThread(task.threadId!)}>{task.code ? "Open in bb, with a terminal" : "Open in bb"}</DropdownMenuItem>}
-              {!isClosed(task) && <DropdownMenuItem onSelect={() => void act("cancel")}>Cancel task</DropdownMenuItem>}
+              <TaskActions task={task} act={(_, action) => void act(action)} />
             </DropdownMenuContent>
           </DropdownMenu>
         )}

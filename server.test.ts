@@ -1331,3 +1331,27 @@ test("every chat has a place in Hearth", async () => {
   expect(await t.call("chat_page", { threadId: t.lead.threadId })).toMatchObject({ to: `task/${t.lead.id}`, title: "Landing page" });
   expect(await t.call("chat_page", { threadId: "thr_foreign" })).toMatchObject({ to: null, channelId: null });
 });
+
+test("deleting a channel cancels its tasks, archives its chats and leaves other channels alone", async () => {
+  const t = await setup();
+  const main = await t.startEverything();
+  const id = await t.create();
+  const other = await t.create({ name: "Garden" });
+  for (const channel of ["Travel", "Garden"]) await t.tool("create_task", { channel, title: `Plan ${channel}`, instructions: "Look", done_when: "Listed" }, main);
+  await t.call("add_memory", { id, text: "Prefers trains" });
+  const chat = (await t.find(id)).threadId;
+  const [mine, theirs] = ["Plan Travel", "Plan Garden"].map((title) => [...t.tracker.values()].find((task) => task.title === title));
+  const task = (await t.tasks()).find((each: any) => each.channelId === id);
+  t.statuses.set(task.threadId, "active");
+
+  await expect(t.call("delete_channel", { id: "everything" })).rejects.toThrow("cannot be deleted");
+  await t.call("delete_channel", { id });
+  expect((await t.channels()).map((c) => c.id)).toEqual(["everything", other]);
+  expect((await t.tasks()).map((each: any) => each.channelId)).toEqual([other]);
+  expect(t.tracker.get(mine.id).status).toBe("canceled");
+  expect(t.tracker.get(theirs.id).status).not.toBe("canceled");
+  expect(t.stop).toHaveBeenCalledWith({ threadId: task.threadId });
+  expect(t.archive.mock.calls.map(([args]) => args.threadId).sort()).toEqual([chat, task.threadId].sort());
+  // The name is free again.
+  await t.create();
+});

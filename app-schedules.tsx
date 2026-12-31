@@ -14,7 +14,7 @@ import { SettingsSection, SettingsWithControl } from "@/components/ui/settings-s
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { ChannelView, Proactive, rpcContract, ScheduleView } from "./contract";
-import { APPEAR, ChannelIcon, messageOf, Picker, Problem, Rows, Switch, TOUCH } from "./ui";
+import { APPEAR, ChannelIcon, messageOf, Picker, Problem, RightClick, Rows, Switch, TOUCH } from "./ui";
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const REPEATS = [
@@ -121,8 +121,17 @@ export function ScheduleList({ channels, channel, state }: { channels: ChannelVi
         </div>
       )}
       <ul className="space-y-1">
-        {shown.map((s) => (
-          <li key={s.id} className={cn("flex items-center gap-1 rounded-lg pr-2 hover:bg-state-hover", APPEAR)}>
+        {shown.map((s) => {
+          const actions = (
+            <>
+              <DropdownMenuItem onSelect={() => run(rpc.call("run_schedule_now", { id: s.id }))}>Run now</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setEditing(s)}>Edit</DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" onSelect={() => run(rpc.call("delete_schedule", { id: s.id }))}>Delete</DropdownMenuItem>
+            </>
+          );
+          return (
+          <li key={s.id} className={APPEAR}>
+            <RightClick menu={actions} className="flex items-center gap-1 rounded-lg pr-2 hover:bg-state-hover">
             <button
               type="button"
               onClick={() => setEditing(s)}
@@ -146,15 +155,13 @@ export function ScheduleList({ channels, channel, state }: { channels: ChannelVi
                   <Icon name="MoreHorizontal" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => run(rpc.call("run_schedule_now", { id: s.id }))}>Run now</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => setEditing(s)}>Edit</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => run(rpc.call("delete_schedule", { id: s.id }))}>Delete</DropdownMenuItem>
-              </DropdownMenuContent>
+              <DropdownMenuContent align="end">{actions}</DropdownMenuContent>
             </DropdownMenu>
             <Switch label={s.title} checked={s.on} onChange={(on) => run(rpc.call("set_schedule", { id: s.id, on }))} />
+            </RightClick>
           </li>
-        ))}
+          );
+        })}
       </ul>
       {!channel.archived && (
         <Button variant="outline" className={cn("w-full rounded-full", TOUCH)} onClick={() => setEditing("new")}>

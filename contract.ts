@@ -273,4 +273,5 @@ export const rpcContract = defineRpcContract({
   rename_group: { input: z.object({ group: z.string(), name: groupName.nullable() }), output: z.null() },
   move_group: { input: z.object({ group: z.string(), by: z.union([z.literal(-1), z.literal(1)]) }), output: z.null() },
   archive: { input: idInput.extend({ archived: z.boolean() }), output: z.null() },
+  delete_channel: { input: idInput, output: z.null() },
 });

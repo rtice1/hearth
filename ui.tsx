@@ -1,6 +1,7 @@
 import { Children, useState, type ReactNode } from "react";
 import { ActivityMotion } from "@/components/ui/activity-motion";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -267,6 +268,32 @@ export function Tabs<T extends string>({ label, tabs, value, onChange }: { label
           {each}
         </Button>
       ))}
+    </div>
+  );
+}
+
+/** Opens a menu where its children are right-clicked. Touch has no right click, so each action also needs a place that can be tapped. */
+export function RightClick({ menu, className, children }: { menu: ReactNode; className?: string; children: ReactNode }) {
+  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
+  return (
+    <div
+      className={cn("relative", className)}
+      onContextMenu={(event) => {
+        // Text boxes keep the system's menu, and the innermost item wins.
+        // Menus opened from inside count as inside for React, but not for the page.
+        if (!menu || !event.currentTarget.contains(event.target as Node) || event.defaultPrevented || (event.target as Element).closest("input, textarea")) return;
+        event.preventDefault();
+        const box = event.currentTarget.getBoundingClientRect();
+        setAt({ left: event.clientX - box.left, top: event.clientY - box.top });
+      }}
+    >
+      {children}
+      <DropdownMenu open={at !== null} onOpenChange={(open) => !open && setAt(null)}>
+        <DropdownMenuTrigger asChild>
+          <span aria-hidden="true" className="pointer-events-none absolute size-0" style={at ?? undefined} />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start">{menu}</DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }

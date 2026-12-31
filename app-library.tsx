@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { ScheduleForm, useSchedules } from "./app-schedules";
 import { ago } from "./app-tasks";
 import type { ChannelView, Hit, ItemView, rpcContract } from "./contract";
-import { APPEAR, Bar, ChannelIcon, GLASS, IconButton, messageOf, NameForm, Problem, Row, SectionLabel, TOUCH } from "./ui";
+import { APPEAR, Bar, ChannelIcon, GLASS, IconButton, messageOf, NameForm, Problem, RightClick, Row, SectionLabel, TOUCH } from "./ui";
 
 const TYPES = { all: "All", document: "Documents", page: "Pages", image: "Images", data: "Data", other: "Other" } as const;
 const ICONS: Record<ItemView["type"], string> = { document: "FileText", page: "Globe", image: "Palette", data: "ChartColumn", other: "Code" };
@@ -75,11 +75,17 @@ export function LibraryPage({ library, channels, channel, focus, open }: {
   const shown = mine.filter((f) => type === "all" || f.type === type);
   const pinned = shown.filter((f) => f.pinned);
   const rest = shown.filter((f) => !f.pinned);
+  const run = (work: Promise<unknown>) => {
+    setError(null);
+    work.catch((cause) => setError(messageOf(cause)));
+  };
   const grid = (items: ItemView[]) => (
     <ul className="grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-3">
       {items.map((item) => (
         <li key={item.id} className={APPEAR}>
-          <Card item={item} channel={all ? channelOf(item.channelId) : undefined} onClick={() => open(`item/${item.id}`)} />
+          <RightClick menu={<ItemActions item={item} show={(form) => open(`item/${item.id}/${form}`)} open={open} run={run} />}>
+            <Card item={item} channel={all ? channelOf(item.channelId) : undefined} onClick={() => open(`item/${item.id}`)} />
+          </RightClick>
         </li>
       ))}
     </ul>
@@ -138,6 +144,26 @@ export function LibraryPage({ library, channels, channel, focus, open }: {
         )}
       </div>
     </div>
+  );
+}
+
+/** What can be done with a file. `show` opens one of its page's forms. */
+function ItemActions({ item, show, open, run, onRemoved }: {
+  item: ItemView;
+  show: (form: "rename" | "schedule") => void;
+  open: (subPath: string) => void;
+  run: (work: Promise<unknown>, then?: () => void) => void;
+  onRemoved?: () => void;
+}) {
+  const rpc = useRpc<typeof rpcContract>();
+  return (
+    <>
+      <DropdownMenuItem onSelect={() => run(rpc.call("update_item", { id: item.id, title: null, pinned: !item.pinned }))}>{item.pinned ? "Unpin" : "Pin"}</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => show("rename")}>Rename</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => show("schedule")}>Refresh on a schedule</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => open(`task/${item.taskId}`)}>Open the task that made it</DropdownMenuItem>
+      <DropdownMenuItem variant="destructive" onSelect={() => run(rpc.call("remove_item", { id: item.id }), onRemoved)}>Remove from library</DropdownMenuItem>
+    </>
   );
 }
 
@@ -215,10 +241,10 @@ function Hits({ hits, failed, channelOf, onOpen }: {
   });
 }
 
-export function ItemPage({ item, channel, open, onBack }: { item: ItemView; channel: ChannelView; open: (subPath: string) => void; onBack: () => void }) {
+export function ItemPage({ item, start, channel, open, onBack }: { item: ItemView; /** A form to begin with. */ start?: string; channel: ChannelView; open: (subPath: string) => void; onBack: () => void }) {
   const rpc = useRpc<typeof rpcContract>();
-  const { schedules } = useSchedules();
-  const [mode, setMode] = useState<"show" | "rename" | "schedule">("show");
+  const { schedules, error: unread } = useSchedules();
+  const [mode, setMode] = useState<"show" | "rename" | "schedule">(start === "rename" || start === "schedule" ? start : "show");
   const [text, setText] = useState("");
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -267,17 +293,17 @@ export function ItemPage({ item, channel, open, onBack }: { item: ItemView; chan
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => setMode("rename")}>Rename</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => setMode("schedule")}>{refresh ? "Edit refresh schedule" : "Refresh on a schedule"}</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => open(`task/${item.taskId}`)}>Open the task that made it</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void run(rpc.call("remove_item", { id: item.id }), onBack)}>Remove from library</DropdownMenuItem>
+                <ItemActions item={item} show={setMode} open={open} run={(work, then) => void run(work, then)} onRemoved={onBack} />
               </DropdownMenuContent>
             </DropdownMenu>
           </>
         )}
       </header>
       {error && <Bar><Problem>{error}</Problem></Bar>}
-      {mode === "schedule" ? (
+      {mode === "schedule" && !schedules ? (
+        // The form fills itself in once, so it waits for a schedule the file may already have.
+        unread ? <Bar><Problem>{unread}</Problem></Bar> : <ListLoadingPlaceholder label="Loading schedule" />
+      ) : mode === "schedule" ? (
         <div className="mx-auto w-full max-w-3xl flex-1 overflow-y-auto p-3">
           <ScheduleForm
             schedule={refresh ?? null}

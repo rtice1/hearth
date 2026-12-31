@@ -64,6 +64,8 @@ const render = (subPath: string, save?: (input: any) => unknown, component = app
       fix_findings: (input: unknown) => (actions.push(input), null),
       set_autofix: (input: unknown) => (actions.push(input), null),
       archive: (input: unknown) => (actions.push(input), null),
+      delete_channel: (input: unknown) => (actions.push(input), null),
+      remove_item: (input: unknown) => (actions.push(input), null),
       add_task: (input: unknown) => (actions.push(input), null),
       task_action: (input: unknown) => (actions.push(input), null),
       options: () => ({
@@ -246,10 +248,13 @@ test("a channel can be moved to a new group, and a new one starts in the group i
   fireEvent.keyDown(await page.findByRole("button", { name: "Travel" }), { key: "Enter" });
   await page.findByRole("menuitem", { name: "Trips" });
   fireEvent.click(page.getByRole("menuitem", { name: "New group" }));
-  fireEvent.change(await page.findByRole("textbox", { name: "New group name" }), { target: { value: "Fun" } });
-  fireEvent.click(page.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(actions).toEqual([{ id: "c1", group: "Fun" }]));
+  expect(JSON.stringify(page.inspection.navigateCalls)).toContain("c1/group");
   page.lifecycle.unmount();
+  const naming = render("c1/group");
+  fireEvent.change(await naming.findByRole("textbox", { name: "New group name" }), { target: { value: "Fun" } });
+  fireEvent.click(naming.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(actions).toEqual([{ id: "c1", group: "Fun" }]));
+  naming.lifecycle.unmount();
 
   const saved: any[] = [];
   const form = render("new/c2", (input) => (saved.push(input), { result: "saved", id: "c3" }));
@@ -414,4 +419,46 @@ test("a chat without a page of its own opens in Hearth, and an older task's chat
   const old = render("chat/thr_old_task");
   await waitFor(() => expect(JSON.stringify(old.inspection.navigateCalls)).toContain('"task/k1"'));
   old.lifecycle.unmount();
+});
+
+test("a right click opens what can be done with a channel, a task and a file", async () => {
+  const list = renderSidebar("");
+  fireEvent.contextMenu(await list.findByRole("button", { name: /Travel.*Needs input/ }));
+  fireEvent.click(await list.findByRole("menuitem", { name: "Delete channel" }));
+  // It only opens the question.
+  expect(JSON.stringify(list.inspection.navigateCalls)).toContain("c1/delete");
+  list.lifecycle.unmount();
+
+  const tasks = render("tasks/c1");
+  fireEvent.contextMenu(await tasks.findByRole("button", { name: /Compare trains/ }));
+  fireEvent.click(await tasks.findByRole("menuitem", { name: "Mark done" }));
+  await waitFor(() => expect(actions).toContainEqual({ id: "k1", action: "done" }));
+  tasks.lifecycle.unmount();
+
+  const files = render("library");
+  fireEvent.contextMenu(await files.findByRole("button", { name: /Rail plan/ }));
+  fireEvent.click(await files.findByRole("menuitem", { name: "Remove from library" }));
+  await waitFor(() => expect(actions).toContainEqual({ id: "f1" }));
+  files.lifecycle.unmount();
+});
+
+test("a file that already refreshes on a schedule opens that schedule from the list", async () => {
+  Object.assign(plan, { itemId: "f1" });
+  const page = render("item/f1/schedule");
+  try {
+    await page.findByDisplayValue("Check fares");
+  } finally {
+    page.lifecycle.unmount();
+    Object.assign(plan, { itemId: null });
+  }
+});
+
+test("deleting a channel asks first", async () => {
+  const page = render("c1/delete");
+  await page.findByText("Delete Travel?");
+  expect(actions).not.toContainEqual({ id: "c1" });
+  fireEvent.click(page.getByRole("button", { name: "Delete channel" }));
+  await waitFor(() => expect(actions).toContainEqual({ id: "c1" }));
+  await waitFor(() => expect(JSON.stringify(page.inspection.navigateCalls)).toContain('"replace":true'));
+  page.lifecycle.unmount();
 });

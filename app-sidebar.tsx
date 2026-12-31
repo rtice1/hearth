@@ -5,6 +5,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -14,7 +15,7 @@ import { cn } from "@/lib/utils";
 import { usePointerCoarse } from "@/components/ui/hooks/use-pointer-coarse";
 import { useTasks } from "./app-tasks";
 import type { ChannelView, rpcContract } from "./contract";
-import { APPEAR, ChannelIcon, Count, IconButton, messageOf, NameForm, Problem, Row, Spinner } from "./ui";
+import { APPEAR, ChannelIcon, Count, IconButton, messageOf, NameForm, Problem, RightClick, Row, Spinner } from "./ui";
 
 export const PANEL = "channels";
 export const NEW = "new";
@@ -69,6 +70,53 @@ export const inOrder = (channels: ChannelView[]) =>
 const COLLAPSED = "channels:collapsed";
 export const groupsOf = (channels: ChannelView[]) => [...new Set(channels.filter((c) => !c.archived).flatMap((c) => c.group ?? []))];
 
+/** What can be done with a channel, for its name's menu and a right click. */
+export function ChannelActions({ channel, groups, open, onError, refetch }: {
+  channel: ChannelView;
+  groups: string[];
+  open: (subPath: string) => void;
+  onError: (error: string | null) => void;
+  refetch: () => void;
+}) {
+  const rpc = useRpc<typeof rpcContract>();
+  const run = (work: Promise<unknown>) => {
+    onError(null);
+    work.then(refetch, (cause) => onError(messageOf(cause)));
+  };
+  const { id, archived } = channel;
+  return (
+    <>
+      <DropdownMenuItem onSelect={() => open(`${id}/settings`)}>Settings</DropdownMenuItem>
+      {channel.kind === "channel" && (
+        <>
+          {!archived && (
+            <>
+              <DropdownMenuItem onSelect={() => run(rpc.call("move", { id, by: -1 }))}>Move up</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => run(rpc.call("move", { id, by: 1 }))}>Move down</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>Move to group</DropdownMenuLabel>
+              {groups.filter((g) => g !== channel.group).map((group) => (
+                <DropdownMenuItem key={group} onSelect={() => run(rpc.call("set_group", { id, group }))}>
+                  {group}
+                </DropdownMenuItem>
+              ))}
+              {channel.group && (
+                <DropdownMenuItem onSelect={() => run(rpc.call("set_group", { id, group: null }))}>No group</DropdownMenuItem>
+              )}
+              <DropdownMenuItem onSelect={() => open(`${id}/group`)}>New group</DropdownMenuItem>
+            </>
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => run(rpc.call("archive", { id, archived: !archived }))}>
+            {archived ? "Restore channel" : "Archive channel"}
+          </DropdownMenuItem>
+          <DropdownMenuItem variant="destructive" onSelect={() => open(`${id}/delete`)}>Delete channel</DropdownMenuItem>
+        </>
+      )}
+    </>
+  );
+}
+
 type Place = { group: string | null; before: string | null };
 
 function GroupHeader({ name, open, badge, onToggle, onAdd, refetch }: {
@@ -98,10 +146,19 @@ function GroupHeader({ name, open, badge, onToggle, onAdd, refetch }: {
         }}
       />
     );
+  const actions = (
+    <>
+      <DropdownMenuItem onSelect={() => setRenaming(true)}>Rename group</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => run(rpc.call("move_group", { group: name, by: -1 }))}>Move up</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => run(rpc.call("move_group", { group: name, by: 1 }))}>Move down</DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem onSelect={() => run(rpc.call("rename_group", { group: name, name: null }))}>Ungroup channels</DropdownMenuItem>
+    </>
+  );
   const quiet = "pointer-fine:opacity-0 group-hover/head:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100";
   return (
     <>
-      <div className="group/head flex items-center rounded-lg pr-1 hover:bg-state-hover">
+      <RightClick menu={actions} className="group/head flex items-center rounded-lg pr-1 hover:bg-state-hover">
         <button
           type="button"
           aria-expanded={open}
@@ -120,16 +177,10 @@ function GroupHeader({ name, open, badge, onToggle, onAdd, refetch }: {
               <Icon name="MoreHorizontal" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => setRenaming(true)}>Rename group</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => run(rpc.call("move_group", { group: name, by: -1 }))}>Move up</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => run(rpc.call("move_group", { group: name, by: 1 }))}>Move down</DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => run(rpc.call("rename_group", { group: name, name: null }))}>Ungroup channels</DropdownMenuItem>
-          </DropdownMenuContent>
+          <DropdownMenuContent align="end">{actions}</DropdownMenuContent>
         </DropdownMenu>
         <IconButton icon="Plus" label={`New channel in ${name}`} className={quiet} onClick={onAdd} />
-      </div>
+      </RightClick>
       {error && <Problem>{error}</Problem>}
     </>
   );
@@ -145,7 +196,7 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
   const coarse = usePointerCoarse();
   const [dragged, setDragged] = useState<string | null>(null);
   const [target, setTarget] = useState<Place | null>(null);
-  const [dropError, setDropError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [id = "", view] = subPath.split("/");
   const open = (next: string) => navigate.toPluginPanel(PANEL, { subPath: next });
   if (!channels) return error ? <Problem>{error}</Problem> : <ListLoadingPlaceholder label="Loading channels" />;
@@ -160,17 +211,19 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
     const about = main ? "Your main channel" : (channel.summary ?? channel.purpose);
     const selected = channel.id === selectedId;
     return (
-      <Row active={selected} onClick={() => open(channel.id)}>
-        <ChannelIcon channel={channel} />
-        <span className="min-w-0 flex-1" title={about}>
-          <span className={cn("block truncate font-medium", !selected && !main && channel.status !== "unread" && "md:text-muted-foreground")}>
-            {channel.name}
+      <RightClick menu={<ChannelActions channel={channel} groups={groupsOf(channels)} open={open} onError={setActionError} refetch={refetch} />}>
+        <Row active={selected} onClick={() => open(channel.id)}>
+          <ChannelIcon channel={channel} />
+          <span className="min-w-0 flex-1" title={about}>
+            <span className={cn("block truncate font-medium", !selected && !main && channel.status !== "unread" && "md:text-muted-foreground")}>
+              {channel.name}
+            </span>
+            {about && <span className="block truncate text-xs text-muted-foreground md:hidden">{about}</span>}
           </span>
-          {about && <span className="block truncate text-xs text-muted-foreground md:hidden">{about}</span>}
-        </span>
-        <Status channel={channel} selected={selected} />
-        {!main && count(waiting.filter((t) => t.channelId === channel.id))}
-      </Row>
+          <Status channel={channel} selected={selected} />
+          {!main && count(waiting.filter((t) => t.channelId === channel.id))}
+        </Row>
+      </RightClick>
     );
   };
   const live = channels.filter((c) => c.kind === "channel" && !c.archived);
@@ -187,7 +240,7 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
       event.preventDefault();
       const to = find(event);
       if (dragged && to.before !== dragged)
-        rpc.call("place", { id: dragged, ...to }).then(refetch, (cause) => setDropError(messageOf(cause)));
+        rpc.call("place", { id: dragged, ...to }).then(refetch, (cause) => setActionError(messageOf(cause)));
       stop();
     },
   });
@@ -206,7 +259,7 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
         onDragStart={(event) => {
           event.dataTransfer.effectAllowed = "move";
           event.dataTransfer.setData("text/plain", c.name);
-          setDropError(null);
+          setActionError(null);
           setDragged(c.id);
         }}
         onDragEnd={stop}
@@ -229,7 +282,7 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
   };
   return (
     <nav aria-label="Channels" className="h-full space-y-1 overflow-y-auto p-2">
-      {(error ?? dropError) && <Problem>{error ?? dropError}</Problem>}
+      {(error ?? actionError) && <Problem>{error ?? actionError}</Problem>}
       {channels.filter((c) => c.kind === "everything").map((c) => (
         // Dropping here takes a channel out of its group.
         <div key={c.id} {...drop(() => ({ group: null, before: loose[0]?.id ?? null }))}>{row(c)}</div>
