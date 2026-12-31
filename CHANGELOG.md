@@ -4,6 +4,8 @@ What changed for people who use Hearth. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
 ### Added
 
 - Right-click a channel, group, task, library file or schedule for its actions. On a phone the same actions are in the menus you can tap.
