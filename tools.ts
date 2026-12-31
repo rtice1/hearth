@@ -335,15 +335,18 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
 
   bb.agents.registerTool({
     name: "finish_task",
-    description: "Hand in this task's result for the user to review. Call it once the work meets Done when.",
+    description:
+      "Hand in this task's result. Call it once the work meets Done when. A coding task, or one with left_for_user set, waits for the user to review it. Other tasks close themselves when the channel closes finished tasks automatically.",
     presentation: { label: { pending: "Handing in result", completed: "Handed in result" } },
     parameters: z.object({
       summary: z.string().trim().min(1).max(4000).describe("What was done, with links or file paths"),
       decisions: z.array(z.string().trim().min(1).max(300)).max(10).optional().describe("Choices you made that the user may want to know about, one sentence each"),
       files: z.array(z.string().trim().min(1).max(1000)).max(50).optional().describe("Paths of the documents, pages, images or data files you made for the user, for their Library. Leave out source code and helper files."),
+      left_for_user: z.boolean().optional().describe("true when something is still left for the user to do or decide, such as steps they must run or a choice they must make. The task then waits for the user to review it."),
     }),
-    async execute({ summary, decisions, files }, { threadId }) {
-      return `${await tasks.finish(threadId, summary, decisions ?? [], files ?? [])} is ready for the user to review. Repeat the summary as your final message.`;
+    async execute({ summary, decisions, files, left_for_user }, { threadId }) {
+      const { key, autoClosed } = await tasks.finish(threadId, summary, decisions ?? [], files ?? [], left_for_user ?? false);
+      return `${key} is ${autoClosed ? "done" : "ready for the user to review"}. Repeat the summary as your final message.`;
     },
   });
 
@@ -414,6 +417,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
         icon: icon ?? "MessageSquare",
         projectId: caller.projectId,
         machineId: caller.machineId,
+        closeFinished: false,
         ...(await agentSettings(caller, caller, { agent, model })),
       };
       const { id } = await save({ id: null, settings, newChat: false, group });
@@ -427,7 +431,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
   bb.agents.registerTool({
     name: "update_channel",
     description:
-      "Rename a channel, change its purpose, agent, model or group, or archive or restore it. A new purpose or agent replaces its chat with a new one that gets a summary; the old chat is kept.",
+      "Rename a channel, change its purpose, agent, model or group, switch whether finished simple tasks close automatically, or archive or restore it. A new purpose or agent replaces its chat with a new one that gets a summary; the old chat is kept.",
     presentation: { label: { pending: "Updating channel", completed: "Updated channel" } },
     parameters: z.object({
       channel: z.string().describe("Current channel name"),
@@ -437,6 +441,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
       agent: z.string().optional(),
       model: z.string().optional(),
       group: z.string().trim().max(60).optional().describe("Group to move it to, new or existing. Empty takes it out of its group."),
+      close_finished: z.boolean().optional().describe("true to close finished simple tasks automatically; coding tasks and tasks with something left for the user still wait for review"),
       archived: z.boolean().optional().describe("true to archive, false to restore"),
       user_agreed_to_new_chat: z.boolean().optional().describe("Set only after the user agreed to replace the chat"),
     }),
@@ -448,7 +453,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
       if (target.kind === "everything") throw new Error("Everything can only be changed by the user, in its Settings.");
 
       const done: string[] = [];
-      if (input.name || input.purpose || input.icon || input.agent || input.model) {
+      if (input.name || input.purpose || input.icon || input.agent || input.model || input.close_finished !== undefined) {
         const settings: Settings = {
           name: input.name ?? target.name,
           purpose: input.purpose ?? target.purpose,
@@ -456,6 +461,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
           icon: input.icon ?? target.icon,
           projectId: target.projectId,
           machineId: target.machineId,
+          closeFinished: input.close_finished ?? target.closeFinished,
           ...(await agentSettings(target, caller, input)),
         };
         let { result } = await save({ id: target.id, settings, newChat: false });
@@ -463,7 +469,11 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
           ({ result } = await save({ id: target.id, settings, newChat: true }));
         if (result === "needs-new-chat")
           return `Nothing was changed. This replaces ${target.name}'s chat with a new one that starts from a summary. The old chat stays under Past chats. Ask the user if that is fine, then call again with user_agreed_to_new_chat.`;
-        done.push(result === "switching" ? "Saving, and moving to a new chat now" : "Saved the changes");
+        const renamed = Boolean(input.name || input.purpose || input.icon || input.agent || input.model);
+        if (result === "switching") done.push("Saving, and moving to a new chat now");
+        else if (renamed) done.push("Saved the changes");
+        if (input.close_finished !== undefined)
+          done.push(input.close_finished ? "Finished simple tasks will close automatically" : "Finished tasks will wait for review");
       }
       if (input.group !== undefined) {
         store.setGroup(target.id, input.group || null);

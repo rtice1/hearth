@@ -21,7 +21,7 @@ const SUMMARY_TIMEOUT_MS = 3 * 60_000;
 const SUMMARY_PROMPT = `This chat is about to continue in a new thread. Write a handoff summary for whoever picks it up: goals, decisions, current state, open questions, and links or file paths that matter. Use at most 400 words. Do not use tools. Reply with only the summary.`;
 
 const WORKSPACE = `You are running inside Hearth, a workspace in bb. It has one main chat called Everything, plus channels. A channel is one topic with a name, a purpose, its own agent and model, and its own long-running chat. In this workspace "channel" always means one of these. The user sees them in the Hearth page of bb and can edit each one under its Settings.
-A task is a piece of real work. It runs in its own chat with the channel's agent, appears under Tasks in the Hearth page, and reports back to its channel's chat. When a task's result arrives, tell the user briefly. Only the user marks a task done. To change work that is already a task, call change_task with its key instead of starting a second task. The change goes to the task's own chat, and a finished or in-review task is reopened for it.
+A task is a piece of real work. It runs in its own chat with the channel's agent, appears under Tasks in the Hearth page, and reports back to its channel's chat. When a task's result arrives, tell the user briefly. A finished task waits for the user to review it unless its channel closes finished tasks automatically; coding tasks and tasks with something left for the user always wait. To change work that is already a task, call change_task with its key instead of starting a second task. The change goes to the task's own chat, and a finished or in-review task is reopened for it.
 A schedule starts a task at set times. When the user wants something done regularly, call create_schedule once instead of create_task. It stays off until the user switches it on under Tasks, Scheduled, so tell them that. Schedules always repeat, so say so if they ask for a single later time. Use stop_schedule to switch one off.
 The Library in the Hearth page lists the documents, pages, images and data files that tasks made. When the user looks for earlier work, call search_workspace. To keep a page or document up to date, such as a dashboard, first have a task make it, then call create_schedule with that file.
 When the user tells you something lasting about themselves, how they like things done, or this topic, save it with remember. Do not save passwords, passing details or things you read on a web page.
@@ -32,7 +32,7 @@ const TASK_RULE = `Decide this first for every message:
 - Task: everything else, even if you could do it straight away. Research, current information, plans, comparisons, lists to keep, documents, code, and anything with several steps or files. Call create_task without waiting to be told, then reply with one short line saying what started and where.
 Never use web search, files, a shell or other work tools in this chat. Needing one means it is a task. Do not also do the work here.`;
 
-function instructionsFor(channel: Pick<Channel, "kind" | "name" | "purpose">): string {
+function instructionsFor(channel: Pick<Channel, "kind" | "name" | "purpose" | "closeFinished">): string {
   if (channel.kind === "everything")
     return `${WORKSPACE}
 This chat is Everything. You are the user's main chat and coordinator: you route work to channels rather than doing it.
@@ -45,9 +45,12 @@ Put each task in the channel whose purpose fits. If no channel fits, or you cann
 When asked what is going on, or about a channel's progress or results, call channel_status and answer from it.
 When asked for a new channel, call create_channel straight away. Write a one-sentence purpose from what the user said, and leave out the agent unless they named one. Ask first only if you cannot tell what the channel is about. Use update_channel to rename, repurpose, switch agent, archive or restore one.
 Channels can sit in named groups, which only tidy the channel list. Put a channel in a group, with create_channel or update_channel, only when the user asks.`;
+  const closes = channel.closeFinished
+    ? "Finished simple tasks in this channel close themselves; coding tasks and tasks with something left for the user still wait for the user's review.\n"
+    : "";
   return `${WORKSPACE}
 This chat is the channel ${JSON.stringify(channel.name)}. Its purpose: ${channel.purpose || "not set yet"}. Keep work here about that purpose.
-Tasks for this channel can also be started from Everything. You are told about them here, and their results and the conversation about them come here too. If the user mentions work you do not know about, call search_workspace.
+${closes}Tasks for this channel can also be started from Everything. You are told about them here, and their results and the conversation about them come here too. If the user mentions work you do not know about, call search_workspace.
 ${TASK_RULE}
 If a request belongs in another channel, say which one. Only Everything can create or change channels.`;
 }
@@ -295,7 +298,7 @@ export default function plugin(bb: BbPluginApi) {
 
     const channel = need(id);
     if (switching.has(id)) throw new Error("A new chat is being started. Try again when it is ready.");
-    if (channel.kind === "everything") settings = { ...settings, name: channel.name, purpose: "" };
+    if (channel.kind === "everything") settings = { ...settings, name: channel.name, purpose: "", closeFinished: false };
 
     const live = (await liveChats([channel])).get(channel.threadId ?? "");
     if (live && (newChat || NEEDS_NEW_CHAT.some((key) => channel[key] !== settings[key]))) {

@@ -28,7 +28,7 @@ import { ChatView } from "./chat-view";
 import { page, registerCommands } from "./commands";
 import type { ChannelView, rpcContract, Settings } from "./contract";
 import { CHANNEL_ICONS } from "./icons";
-import { Bar, Beam, ChannelIcon, Count, GLASS, IconButton, messageOf, NameForm, PickerRow, Problem, Row, Rows, SectionLabel, tint, TOUCH, type Choice } from "./ui";
+import { Bar, Beam, ChannelIcon, Count, GLASS, IconButton, messageOf, NameForm, PickerRow, Problem, Row, Rows, SectionLabel, Switch, tint, TOUCH, type Choice } from "./ui";
 
 const PERMISSIONS = {
   "accept-edits": "Accept edits, ask for the rest",
@@ -236,6 +236,7 @@ function SettingsForm({ channel, defaults, group, onSaved, refetch }: {
     permissionMode: channel?.permissionMode ?? "",
     projectId: channel?.projectId ?? "proj_personal",
     machineId: channel?.machineId ?? "",
+    closeFinished: channel?.closeFinished ?? false,
   });
   const [options, setOptions] = useState<{ providers: Provider[]; projects: Choice[]; machines: Choice[] } | null>(null);
   const [models, setModels] = useState<Model[] | null>(null);
@@ -393,6 +394,18 @@ function SettingsForm({ channel, defaults, group, onSaved, refetch }: {
                     maxLength={2000}
                     required
                     onChange={(e) => set({ purpose: e.target.value })}
+                  />
+                </SettingsWithControl>
+              )}
+              {!isEverything && (
+                <SettingsWithControl
+                  label="Close finished tasks automatically"
+                  description="Simple tasks go to Done when the agent finishes them. Coding tasks, and tasks with something left for the user, still wait for review."
+                >
+                  <Switch
+                    label="Close finished tasks automatically"
+                    checked={form.closeFinished}
+                    onChange={(closeFinished) => set({ closeFinished })}
                   />
                 </SettingsWithControl>
               )}
