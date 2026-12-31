@@ -174,6 +174,8 @@ export const MIGRATIONS = [
   // When the user last looked at a review. Those from before this count as seen.
   `ALTER TABLE change_reviews ADD COLUMN seen_at INTEGER NOT NULL DEFAULT 0`,
   `UPDATE change_reviews SET seen_at = updated_at`,
+  // What must be true for a task to be done, as JSON. Null when nobody asked for checks.
+  `ALTER TABLE task_links ADD COLUMN checks TEXT`,
 ];
 
 /** Raise this when a tool's own description or inputs change. Other changes to what a chat is told are noticed by themselves. */
@@ -181,7 +183,7 @@ export const BRIEFING = 10;
 
 const LINK_COLUMNS = `id, request_key AS requestKey, channel_id AS channelId, origin_thread_id AS originThreadId,
   parent_id AS parentId, title, instructions, done_when AS doneWhen, task_id AS taskId, task_key AS taskKey, thread_id AS threadId,
-  ready, summary, decisions, files, steps, worktree, autofix, fix_tries AS fixTries, fix_seen AS fixSeen, fix_note AS fixNote, ship, last_error AS lastError, created_at AS createdAt, closed_at IS NOT NULL AS closed`;
+  ready, summary, decisions, files, steps, checks, worktree, autofix, fix_tries AS fixTries, fix_seen AS fixSeen, fix_note AS fixNote, ship, last_error AS lastError, created_at AS createdAt, closed_at IS NOT NULL AS closed`;
 const LINK_FIELDS = {
   requestKey: "request_key",
   originThreadId: "origin_thread_id",
@@ -193,6 +195,7 @@ const LINK_FIELDS = {
   decisions: "decisions",
   files: "files",
   steps: "steps",
+  checks: "checks",
   worktree: "worktree",
   autofix: "autofix",
   fixTries: "fix_tries",
@@ -223,6 +226,8 @@ export type TaskLink = {
   files: string;
   /** JSON list of steps. */
   steps: string;
+  /** JSON of its checks, or null. */
+  checks: string | null;
   /** 1 when it works in its own copy of a git project. */
   worktree: number;
   autofix: number;
@@ -517,7 +522,7 @@ export function openStore(storage: BbPluginApi["storage"]) {
     byUrl: (url: string) => changeWhere("WHERE url = ?", url)[0],
     /** Reviews opened by a link, newest first. */
     linked: () => changeWhere("WHERE url IS NOT NULL ORDER BY created_at DESC"),
-    unfinished: () => changeWhere("WHERE doc IS NOT NULL").filter(({ doc }) => doc?.state === "reviewing" || doc?.fix || doc?.verification?.status === "running" || doc?.answers?.some((a) => !a.answer && !a.error)),
+    unfinished: () => changeWhere("WHERE doc IS NOT NULL").filter(({ doc }) => doc?.state === "reviewing" || doc?.fix || doc?.verification?.status === "running" || doc?.proof?.state === "running" || doc?.answers?.some((a) => !a.answer && !a.error)),
     add: (id: string, url: string, repo: string, folder: string) =>
       db.prepare("INSERT INTO change_reviews (id, url, repo, folder, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, url, repo, folder, Date.now(), Date.now()),
     save: (id: string, doc: Review) =>

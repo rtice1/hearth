@@ -684,27 +684,40 @@ export function CheckSettings({ channel }: { channel: ChannelView }) {
   const rpc = useRpc<typeof rpcContract>();
   const [saved, setSaved] = useState<string | null>(null);
   const [command, setCommand] = useState("");
+  const [prove, setProve] = useState(false);
   const { pending, error, note, run } = useAction(() => {});
   useEffect(() => {
-    void run(rpc.call("review_settings", { id: channel.id }).then(({ check }) => (setSaved(check), setCommand(check), null)));
+    void run(rpc.call("review_settings", { id: channel.id }).then(({ check, prove }) => (setSaved(check), setCommand(check), setProve(prove), null)));
   }, [rpc, channel.id]);
   return (
-    <SettingsSection title="Code reviews" description="Runs in the task's own copy of the project each time its changes are reviewed. When it fails, the agent gets what it printed.">
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void run(rpc.call("set_check", { id: channel.id, command: command.trim() }).then(() => setSaved(command.trim())), "Saved.");
-        }}
-      >
-        <SettingsWithControl label="Check command" controlPlacement="below">
-          <div className="flex gap-2">
-            <Input aria-label="Check command" placeholder="npm test" className={cn("min-w-0 flex-1 font-mono", TOUCH)} value={command} maxLength={500} onChange={(e) => setCommand(e.target.value)} />
-            <Button type="submit" variant="outline" className={TOUCH} disabled={pending || saved === null || command.trim() === saved}>Save</Button>
-          </div>
+    <SettingsSection title="Code reviews">
+      <Rows>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void run(rpc.call("set_check", { id: channel.id, command: command.trim() }).then(() => setSaved(command.trim())), "Saved.");
+          }}
+        >
+          <SettingsWithControl label="Check command" description="Runs in the task's own copy of the project each time its changes are reviewed. When it fails, the agent gets what it printed." controlPlacement="below">
+            <div className="flex gap-2">
+              <Input aria-label="Check command" placeholder="npm test" className={cn("min-w-0 flex-1 font-mono", TOUCH)} value={command} maxLength={500} onChange={(e) => setCommand(e.target.value)} />
+              <Button type="submit" variant="outline" className={TOUCH} disabled={pending || saved === null || command.trim() === saved}>Save</Button>
+            </div>
+          </SettingsWithControl>
+          {error && <Problem>{error}</Problem>}
+          {note && <p role="status" className="text-xs text-muted-foreground">{note}</p>}
+        </form>
+        <SettingsWithControl
+          label="Prove that tasks are done"
+          description={`The reviewer writes checks for each new coding task, and its work is reviewed and checked when the agent hands it in. ${channel.permissionMode === "full" ? "The checks run by themselves, because this channel has full access." : "You agree to the checks before they run."}`}
+        >
+          <Switch
+            label="Prove that tasks are done"
+            checked={prove}
+            onChange={(on) => void run(rpc.call("set_prove", { id: channel.id, on }).then(() => setProve(on)))}
+          />
         </SettingsWithControl>
-        {error && <Problem>{error}</Problem>}
-        {note && <p role="status" className="text-xs text-muted-foreground">{note}</p>}
-      </form>
+      </Rows>
     </SettingsSection>
   );
 }

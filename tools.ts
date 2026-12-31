@@ -6,6 +6,7 @@ import type { Store } from "./store";
 import type { createSchedules } from "./schedules";
 import type { createLibrary } from "./library";
 import type { createTasks } from "./tasks";
+import type { createReviews } from "./review";
 import { message } from "./lib/message";
 
 const COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899"];
@@ -14,6 +15,7 @@ const MODES = settingsSchema.shape.permissionMode.options;
 type Deps = {
   store: Store;
   tasks: ReturnType<typeof createTasks>;
+  reviews: Pick<ReturnType<typeof createReviews>, "asked" | "handedIn">;
   schedules: ReturnType<typeof createSchedules>;
   library: ReturnType<typeof createLibrary>;
   remember(channelId: string, text: string): void;
@@ -25,7 +27,7 @@ type Deps = {
 export const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const names = (items: { name: string }[]) => items.map((item) => item.name).join(", ") || "none";
 
-export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, schedules, library, remember, noting, status }: Deps) {
+export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, reviews, schedules, library, remember, noting, status }: Deps) {
   /** The caller is found by its thread, because thread metadata can be forged. */
   function callerOf(threadId: string): Channel {
     const caller = store.list().find((channel) => channel.threadId === threadId);
@@ -263,6 +265,8 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
         `The user asks for this change from the ${caller.name} chat:\n\n${change}\n\nMake the change, then call finish_task with the result.`,
         true,
       );
+      // The chat does not wait for the new checks.
+      void reviews.asked(link.id, change).catch((error) => bb.log.warn(`No checks for ${key}: ${message(error)}`));
       const answer: string[] = [];
       if (said.reopened) answer.push(`Reopened ${key} for the change.`);
       if (said.waiting)
@@ -346,6 +350,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
     }),
     async execute({ summary, decisions, files, left_for_user }, { threadId }) {
       const { key, autoClosed } = await tasks.finish(threadId, summary, decisions ?? [], files ?? [], left_for_user ?? false);
+      reviews.handedIn(threadId);
       return `${key} is ${autoClosed ? "done" : "ready for the user to review"}. Repeat the summary as your final message.`;
     },
   });

@@ -206,6 +206,17 @@ Choices and findings that differ from PLAN.md.
 - Reviews Hearth opened by itself, with their copy of the code, are removed 7 days after the request was merged or closed. One the user opened stays.
 - Only the newest 100 open requests are watched. With more, one missing from the list is not taken for closed.
 
+## Proof of done
+
+- **Who writes the checks:** the reviewer, from the task's own words, in the project's folder and not in the task's. It has not seen the work, so it cannot write checks that fit whatever was made. The agent never sees a way to change them.
+- **Later changes count.** A change sent with `change_task` is kept beside the task, and the checks are written again with it. Checks agreed before stay word for word unless the change contradicts them. What the user types in the task's own chat is not seen.
+- **Agreeing first:** a check is a command that runs outside of the agent's permissions. It runs by itself only when the channel's agent has full access, because then it could run the same thing anyway.
+- **Commands decide by exit code.** For pages and code a fresh reviewer decides. A pass from reading code must name a line that exists. Whatever it leaves out is not proven.
+- **Pages:** Hearth starts the app, waits for the page, takes the picture and its text with Chrome in the background, and stops the app with everything it started. Only `http` on this computer. If something already answers there it is blocked, because the picture would show another copy.
+- **Pictures** are kept beside the database, not in the task's folder where the agent works. They go when the channel is deleted.
+- **Tests and settings that decide what passes** are named when a change edits them. It is a note and not a failure, since many honest changes edit tests.
+- **When it runs:** with each review, after the check command. With the channel's switch on, also when the agent calls `finish_task`, but not each time it goes quiet.
+
 ## Layout closer to Duet
 
 - Tim wants Duet's layout and way of working, but the Raycast look stays: the light, glass, icon tiles and plain replies.

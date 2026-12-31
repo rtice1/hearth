@@ -128,6 +128,18 @@ export const codeSchema = z.object({
 export type CodeView = z.infer<typeof codeSchema>;
 export type MergeMethod = "merge" | "squash" | "rebase";
 
+const checkSchema = z.object({ id: z.string(), kind: z.enum(["command", "page", "code"]), text: z.string(), run: z.string(), url: z.string() });
+/** What must be true for a coding task to be done. */
+export const checksSchema = z.object({
+  /** They run only once this is set: a command could do anything. */
+  approved: z.boolean(),
+  error: z.string().nullable(),
+  /** Changes the user asked for after the task started. */
+  asks: z.array(z.string()),
+  checks: z.array(checkSchema),
+});
+export type Checks = z.infer<typeof checksSchema>;
+
 /** The review of a task's changes, or of a request opened by its link. */
 export const reviewSchema = z.object({
   /** 0 when there is none yet. */
@@ -139,6 +151,10 @@ export const reviewSchema = z.object({
   progress: z.string().nullable(),
   /** Set when it was opened by its link and belongs to no task. */
   url: z.string().nullable(),
+  /** Null for a request opened by its link, or when nobody asked for checks. */
+  checks: checksSchema.nullable(),
+  /** Checks are being written. */
+  drafting: z.boolean(),
 });
 export type ReviewView = z.infer<typeof reviewSchema>;
 
@@ -277,7 +293,15 @@ export const rpcContract = defineRpcContract({
   auto_reviews: { input: z.null(), output: autoReviewsSchema },
   set_auto_review: { input: z.object({ repo: z.string().min(1).max(300), on: z.boolean() }), output: z.null() },
   set_auto_limit: { input: z.object({ perDay: z.number().int().min(1).max(200) }), output: z.null() },
-  review_settings: { input: idInput, output: z.object({ reviewer: z.object({ providerId: z.string(), model: z.string() }).nullable(), check: z.string() }) },
+  review_settings: { input: idInput, output: z.object({ reviewer: z.object({ providerId: z.string(), model: z.string() }).nullable(), check: z.string(), prove: z.boolean() }) },
+  /** Has checks suggested for a task, in place of the ones it has. */
+  suggest_checks: { input: idInput, output: z.null() },
+  /** Saves what the user agreed to, and runs it. */
+  save_checks: { input: idInput.extend({ checks: z.array(checkSchema.omit({ id: true })).max(6) }), output: z.null() },
+  run_checks: { input: idInput, output: z.null() },
+  /** The picture a check took, as a data address. */
+  check_picture: { input: idInput.extend({ check: z.string().regex(/^C\d$/) }), output: z.string() },
+  set_prove: { input: idInput.extend({ on: z.boolean() }), output: z.null() },
   set_reviewer: { input: z.object({ reviewer: z.object({ providerId: z.string(), model: z.string() }).nullable() }), output: z.null() },
   set_check: { input: idInput.extend({ command: z.string().trim().max(500) }), output: z.null() },
   set_autofix: { input: idInput.extend({ on: z.boolean() }), output: z.null() },

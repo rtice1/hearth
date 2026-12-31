@@ -68,6 +68,27 @@ export type VerificationRun = {
   error?: string;
 };
 
+/** One thing that must be true for a task to be done, and how to see it. */
+export type Check = { id: string; kind: "command" | "page" | "code"; text: string; run: string; url: string };
+export type CheckResult = Check & {
+  /** "blocked": it could not be carried out. "unproven": it was, and still nobody can tell. Neither is a pass. */
+  status: "passed" | "failed" | "blocked" | "unproven";
+  reason: string;
+  output?: string;
+  /** There is a picture of the page. */
+  shot?: boolean;
+  file?: string;
+  line?: number;
+};
+export type Proof = {
+  state: "running" | "done";
+  startedAt: number;
+  finishedAt?: number;
+  /** Why the checks did not run. */
+  note?: string;
+  results: CheckResult[];
+};
+
 export type Finding = {
   id: string;
   severity: Severity;
@@ -143,6 +164,8 @@ export type Review = {
   verificationPlan?: VerificationStep[];
   /** The configured verification command's latest run for this review round. */
   verification?: VerificationRun;
+  /** What showed that the task is done, or not. */
+  proof?: Proof;
   /** The agent fixing findings now; cleared when it finishes and the re-check starts. */
   fix?: { ids: string[]; round: number; startedAt: number };
   /** Questions about the change and what the reviewer answered, oldest first. */

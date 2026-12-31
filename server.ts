@@ -338,14 +338,18 @@ export default function plugin(bb: BbPluginApi) {
   }
 
   const connectors = createConnectors(bb, store);
-  const tasks = createTasks(bb, store, liveThreads, connectors.apply);
+  const tasks = createTasks(bb, store, liveThreads, async (channelId, threadId) => {
+    await connectors.apply(channelId, threadId);
+    // The task does not wait for its checks.
+    void reviews.started(threadId).catch((error) => bb.log.warn(`No checks for ${threadId}: ${message(error)}`));
+  });
   const schedules = createSchedules(bb, store, tasks);
   const library = createLibrary(bb, store);
   const code = createCode(bb, store, tasks, liveThreads, schedules.settings);
   const reviews = createReviews(bb, store, tasks, code, liveThreads);
   const watch = createWatch(bb, store, reviews, schedules.settings);
   const summaries = createSummaries(bb, store, nextReply);
-  registerChannelTools(bb, { store, save, tasks, schedules, library, remember, noting, status: async (channels) => {
+  registerChannelTools(bb, { store, save, tasks, reviews, schedules, library, remember, noting, status: async (channels) => {
     const live = await liveChats(channels);
     return channels.map((channel) => statusOf(channel, live.get(channel.threadId ?? "")));
   } });
@@ -572,6 +576,28 @@ export default function plugin(bb: BbPluginApi) {
 
     review_settings: ({ id }) => reviews.settings(need(id).id),
 
+    async suggest_checks({ id }) {
+      await reviews.suggestChecks(id);
+      return null;
+    },
+
+    async save_checks({ id, checks }) {
+      await reviews.saveChecks(id, checks);
+      return null;
+    },
+
+    async run_checks({ id }) {
+      await reviews.runChecks(id);
+      return null;
+    },
+
+    check_picture: ({ id, check }) => reviews.picture(id, check),
+
+    async set_prove({ id, on }) {
+      await reviews.setProve(need(id).id, on);
+      return null;
+    },
+
     async set_reviewer({ reviewer }) {
       await reviews.setReviewer(reviewer);
       return null;
@@ -711,7 +737,9 @@ export default function plugin(bb: BbPluginApi) {
       const live = await liveThreads(chats);
       for (const { id: threadId, status } of live.values())
         if (!["idle", "error"].includes(status)) await bb.sdk.threads.stop({ threadId });
+      const tasksOfIt = store.links.list(id).map((task) => task.id);
       store.remove(id);
+      await reviews.dropPictures(tasksOfIt).catch((error) => bb.log.warn(`Could not remove pictures of ${channel.name}: ${message(error)}`));
       errors.delete(id);
       changed();
       for (const threadId of live.keys())
