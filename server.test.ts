@@ -1441,11 +1441,15 @@ test("stopping during a slow step sends the agent nothing more", async () => {
   await t.call("start_review", { id: t.id });
   await t.settled();
   let answer = (_: null) => {};
+  let read = (_: string) => {};
+  reviewer.mockReturnValueOnce(new Promise((resolve) => (read = resolve)));
   const from = reviewer.mock.calls.length;
   await t.call("ship", { id: t.id, on: true });
   await vi.waitFor(() => expect(reviewer.mock.calls.length).toBe(from + 1), 5000);
+  // The review ends only once the next look for a request is held up.
   const asked = forge.loadPr.mock.calls.length;
   forge.loadPr.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  read(reply());
   await vi.waitFor(() => expect(forge.loadPr.mock.calls.length).toBeGreaterThan(asked), 5000);
   const before = t.told().length;
   await t.call("ship", { id: t.id, on: false });
