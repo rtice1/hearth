@@ -1425,6 +1425,45 @@ test("shipping stops when the agent changes nothing, without asking the reviewer
   expect(await t.settled()).toMatchObject({ round: 1, findings: [{ status: "open", note: expect.stringContaining("left this as it is") }] });
 });
 
+test("shipping does not call an open request ready while commits are not pushed", async () => {
+  const t = await withRepo();
+  onForge(PULL);
+  reviewer.mockResolvedValue(reply());
+  await t.call("ship", { id: t.id, on: true });
+  await vi.waitFor(async () => expect((await t.code()).autofix.note).toContain("did not push everything"), 5000);
+  expect(t.told().at(-1)).toContain("push to it");
+  expect((await t.code()).autofix.on).toBe(false);
+});
+
+test("stopping during a slow step sends the agent nothing more", async () => {
+  const t = await withRepo();
+  reviewer.mockResolvedValue(reply());
+  await t.call("start_review", { id: t.id });
+  await t.settled();
+  let answer = (_: null) => {};
+  const from = reviewer.mock.calls.length;
+  await t.call("ship", { id: t.id, on: true });
+  await vi.waitFor(() => expect(reviewer.mock.calls.length).toBe(from + 1), 5000);
+  const asked = forge.loadPr.mock.calls.length;
+  forge.loadPr.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  await vi.waitFor(() => expect(forge.loadPr.mock.calls.length).toBeGreaterThan(asked), 5000);
+  const before = t.told().length;
+  await t.call("ship", { id: t.id, on: false });
+  answer(null);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(t.told()).toHaveLength(before);
+  expect(await t.code()).toMatchObject({ ship: 0, autofix: { note: "Stopped by you." } });
+});
+
+test("only the commit the user saw is merged", async () => {
+  const t = await withRepo();
+  onForge({ ...PULL, headSha: "newer" });
+  await expect(t.call("merge_pull", { id: t.id, method: "squash", head: "sha1" })).rejects.toThrow("new commits");
+  expect(forge.mergePr).not.toHaveBeenCalled();
+  await t.call("merge_pull", { id: t.id, method: "squash", head: "newer" });
+  expect(forge.mergePr.mock.calls[0]!.slice(1)).toMatchObject([{ headSha: "newer" }, "squash"]);
+});
+
 test("a restart ends a review that was running, and it can be run again", async () => {
   const t = await withRepo();
   reviewer.mockReturnValueOnce(new Promise(() => {}));
@@ -1441,7 +1480,7 @@ test("shipping reviews, fixes, proves it, opens the request and watches it, but 
   t.send.mockImplementation(async (args: any) => {
     const said = args.input[0].text;
     if (said.includes("Subtracts")) t.commit("export const add = (a, b) => a + b;\n");
-    if (said.includes("open a pull request")) onForge(PULL, { failed: [] });
+    if (said.includes("open a pull request")) onForge({ ...PULL, headSha: t.git("rev-parse", "HEAD") }, { failed: [] });
     return answer(args);
   });
   const before = t.told().length;
@@ -1486,7 +1525,9 @@ test("a pasted link is reviewed in a copy of its own, and nothing is sent before
   t.git("update-ref", "refs/pull/7/head", head);
   onForge({ ...PULL, url, headSha: head, mine: false, title: "Add sums" });
   reviewer.mockResolvedValue(reply({ findings: [wrong] }));
-  const { id } = await t.call("open_link", { url: `${url}/files?w=1` });
+  // Pressing twice makes one copy.
+  const [{ id }, twice] = await Promise.all([t.call("open_link", { url: `${url}/files?w=1` }), t.call("open_link", { url })]);
+  expect(twice.id).toBe(id);
   const doc = await vi.waitFor(async () => {
     const view = await t.call("review", { id, since: 0 });
     expect(view).toMatchObject({ busy: false, url, doc: { state: "ready", branch: "bb/fix" } });
@@ -1506,6 +1547,10 @@ test("a pasted link is reviewed in a copy of its own, and nothing is sent before
   expect(await t.call("submit_review", { id, event: "REQUEST_CHANGES", body: "Please look", findings: [doc.findings[0].id] })).toBe("Sent to GitHub.");
   expect(forge.postReview.mock.calls[0]!.slice(2)).toMatchObject(["REQUEST_CHANGES", { body: "Please look", comments: [{ path: "a.ts", line: 1 }] }]);
   expect((await t.call("review", { id, since: 0 })).doc.findings[0].posted).toBe(true);
+
+  onForge({ ...PULL, url, headSha: "newer", mine: false });
+  await expect(t.call("submit_review", { id, event: "APPROVE", body: "", findings: [] })).rejects.toThrow("commits you have not reviewed");
+  expect(forge.postReview).toHaveBeenCalledTimes(1);
 
   await t.call("remove_review", { id });
   expect(existsSync(folder)).toBe(false);

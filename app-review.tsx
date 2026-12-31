@@ -70,13 +70,13 @@ export function useReview(id: string) {
     const refresh = () =>
       document.visibilityState === "visible" &&
       void rpc.call("refresh_review", { id }).then(
-        () => setError(null),
+        () => (setError(null), load()),
         (cause) => setError(messageOf(cause)),
       );
     refresh();
     const timer = setInterval(refresh, 60_000);
     return () => clearInterval(timer);
-  }, [rpc, id]);
+  }, [rpc, id, load]);
   return { review, error, load };
 }
 
@@ -159,8 +159,8 @@ function FindingCard({ finding: f, context, inline, check }: { finding: Finding;
   const { name, icon, tone } = LEVEL[f.severity];
   const key = `${inline ? "line" : "list"}:${f.id}`;
   const settled = f.status === "fixed" || f.status === "dismissed";
-  // The diff shows all of it at its line.
-  const short = !inline && !!f.line && !settled;
+  // The diff shows all of it at its line. Someone else's words are never cut where they can be sent to the agent.
+  const short = !inline && !!f.line && !settled && f.source !== "pr";
   const link = "h-7 px-2 text-xs text-muted-foreground";
   return (
     <div className="flex gap-2.5 whitespace-normal font-sans text-sm" data-finding={inline ? f.id : undefined}>
@@ -274,6 +274,7 @@ export function Verdict({ review: { doc, busy, progress } }: { review: ReviewVie
           <div>
             <p className="font-medium">{running?.title ?? "Finishing"}</p>
             <p className="text-muted-foreground">{progress ?? running?.detail}</p>
+            {doc?.state === "reviewing" && <p className="text-xs text-muted-foreground">Started: {ago(doc.startedAt)}. A big change can take ten minutes.</p>}
           </div>
         </div>
       )}

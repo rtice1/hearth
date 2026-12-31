@@ -93,10 +93,11 @@ export function createCode(bb: BbPluginApi, store: Store, tasks: ReturnType<type
     if (!sent) throw new Error("The agent is still working. Try again when it is ready.");
   }
 
-  async function merge(id: string, method: MergeMethod) {
+  async function merge(id: string, method: MergeMethod, head: string) {
     const place = await placeOf(need(id));
     const pull = await pullOf(place, true);
     if (!pull) throw new Error("There is no pull request to merge.");
+    if (pull.headSha !== head) throw new Error("There are new commits since you opened this. Look at them, then merge.");
     await mergePr(place.path, pull, method);
     known.delete(place.path);
     store.links.set(id, { autofix: 0, fixNote: null, ship: 0 });
@@ -115,6 +116,9 @@ export function createCode(bb: BbPluginApi, store: Store, tasks: ReturnType<type
     const thread = (await liveThreads([link.threadId])).get(link.threadId);
     if (!thread) return store.links.set(link.id, { autofix: 0, fixNote: "Stopped: the task's chat is gone." });
     if (thread.hasPendingInteraction || !["idle", "error"].includes(thread.status)) return;
+    // A review or its fix is under way. The agent does one thing at a time.
+    const doc = store.reviews.get(link.id)?.doc;
+    if (link.ship === 1 || link.ship === 2 || doc?.fix || doc?.state === "reviewing") return;
     const place = await placeOf(link);
     const pull = await pullOf(place, true);
     if (!pull) return;

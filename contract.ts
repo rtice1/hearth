@@ -234,7 +234,8 @@ export const rpcContract = defineRpcContract({
   code: { input: idInput, output: codeSchema },
   /** Asks the task's agent to push and open one. */
   open_pull: { input: idInput, output: z.null() },
-  merge_pull: { input: idInput.extend({ method: z.enum(["merge", "squash", "rebase"]) }), output: z.string() },
+  /** `head` is the newest commit the user saw. */
+  merge_pull: { input: idInput.extend({ method: z.enum(["merge", "squash", "rebase"]), head: z.string() }), output: z.string() },
   review: { input: idInput.extend({ since: z.number() }), output: reviewSchema },
   start_review: { input: idInput, output: z.null() },
   /** Null means every open bug and warning. */

@@ -491,7 +491,7 @@ export default function plugin(bb: BbPluginApi) {
       return null;
     },
 
-    merge_pull: ({ id, method }) => code.merge(id, method),
+    merge_pull: ({ id, method, head }) => code.merge(id, method, head),
 
     async start_review({ id }) {
       await reviews.run(id);

@@ -26,7 +26,8 @@ export const timing = { settleMs: 3000 };
 const FINISH =
   "Commit the fixes on this branch. If it has an open pull or merge request, push to it. Never merge. Then call finish_task with what changed.";
 const reopened = (doc: Review) => doc.findings.map((f) => (f.status === "fixing" ? { ...f, status: "open" as const } : f));
-const failedCheck = (doc: Review) => doc.verification?.round === doc.round && ["failed", "error"].includes(doc.verification.status);
+const RESTARTED = "bb restarted meanwhile.";
+const failedCheck = (doc: Review) => doc.verification?.round === doc.round && ["failed", "error"].includes(doc.verification.status) && doc.verification.error !== RESTARTED;
 
 /** `folder` holds the change. Without a `link` it was opened by its address and belongs to no task. */
 type Subject = { id: string; folder: string; base: string | undefined; link: TaskLink | null; url: string | undefined };
@@ -112,9 +113,15 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
   }
 
   /** Opens a review of any pull or merge request whose repository is a project in bb. */
+  const opening = new Map<string, Promise<string>>();
   async function openLink(raw: string): Promise<string> {
     const url = raw.trim().replace(/[?#].*$/, "").replace(/\/(files|commits|checks|diffs|pipelines)?\/?$/, "");
     if (!isPullLink(url)) throw new Error("Paste the address of a GitHub pull request or a GitLab merge request.");
+    const now = opening.get(url) ?? open(url).finally(() => opening.delete(url));
+    opening.set(url, now);
+    return now;
+  }
+  async function open(url: string): Promise<string> {
     const saved = store.reviews.byUrl(url);
     if (saved) return saved.id;
     await reviewerFor({ link: null });
@@ -230,7 +237,8 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
       coverage: guide.coverageOf({ files, hunks }, lastHunks, guide.MAX_REVIEW_CALLS),
       ...(command && files.length ? { verification: { round, command, status: "running" as const, startedAt: now } } : {}),
       nextFinding: carried?.nextFinding ?? 1,
-      ...(carried?.answers ? { answers: carried.answers } : {}),
+      // Hunks are numbered anew each time, so a question about one becomes one about the change.
+      ...(carried?.answers ? { answers: carried.answers.map(({ hunkId: _, ...answer }) => answer) } : {}),
     };
     // Threads that could not be read must not look resolved.
     const started = found?.threads ? guide.mergeThreads(fresh, found.threads) : fresh;
@@ -328,7 +336,11 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
     const link = store.links.get(id);
     if (disposed || !link || busy.has(id) || (await working(link))) return;
     const fixing = docOf(id)?.fix;
-    if (fixing) await run(id, fixing.round);
+    if (fixing)
+      await run(id, fixing.round).catch((error) => {
+        if (store.links.get(id)?.ship) stopShipping(id, `Stopped: ${message(error)}`);
+        throw error;
+      });
     else await advance(id, 0);
   }
 
@@ -342,15 +354,23 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
     const link = store.links.get(id);
     if (disposed || !link?.ship || link.ship === 3 || advancing.has(id) || busy.has(id)) return;
     advancing.add(id);
+    // The user can stop it, or close the task, during any of the slow steps.
+    const stopped = () => {
+      const now = store.links.get(id);
+      return !now || now.closed || now.ship !== link.ship;
+    };
     try {
       if (link.closed) return stopShipping(id, "Stopped: the task was closed.");
       if (await working(link)) return;
       const place = await code.placeOf(link as TaskLink & { threadId: string });
+      const head = await headOf(place.path);
+      if (stopped()) return;
       const doc = docOf(id);
       if (link.ship === 1) {
-        if (doc?.fix) return;
+        // It goes on by itself when the fix or the check is done.
+        if (doc?.fix || doc?.verification?.status === "running") return;
         if (doc?.state === "error" && doc.startedAt >= shipped(id)) return stopShipping(id, `Stopped: the review failed. ${doc.error}`);
-        if (!doc || doc.startedAt < shipped(id) || doc.headSha !== (await headOf(place.path))) return await run(id);
+        if (!doc || doc.startedAt < shipped(id) || doc.headSha !== head || doc.verification?.error === RESTARTED) return await run(id);
         const open = guide.fixTargets(doc).length;
         if (open || failedCheck(doc)) {
           if (fixRound >= MAX_ROUNDS) return stopShipping(id, `Stopped after ${MAX_ROUNDS} rounds. ${open ? `${open} ${open === 1 ? "finding is" : "findings are"} still open.` : "The check still fails."}`);
@@ -358,17 +378,19 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
         }
       }
       const pull = await code.pullOf(place, true);
-      if (pull && ["open", "draft"].includes(pull.state)) {
+      if (stopped()) return;
+      const open = !!pull && ["open", "draft"].includes(pull.state);
+      if (open && pull.headSha === head) {
         store.links.set(id, { ship: 3 });
         code.setAutofix(id, true);
-      } else if (link.ship === 2) stopShipping(id, "Stopped: the agent did not open a pull request. Its chat says why.");
+      } else if (link.ship === 2) stopShipping(id, `Stopped: the agent did not ${open ? "push everything" : "open a request"}. Its chat says why.`);
       else {
         store.links.set(id, { ship: 2 });
         await code.openPull(id);
       }
       changed();
     } catch (error) {
-      stopShipping(id, `Stopped: ${message(error)}`);
+      if (store.links.get(id)?.ship) stopShipping(id, `Stopped: ${message(error)}`);
     } finally {
       advancing.delete(id);
     }
@@ -450,6 +472,7 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
       const { pr } = doc;
       if (pr.state !== "open" && pr.state !== "draft") throw new Error(`The ${guide.prNoun(pr)} is ${pr.state}.`);
       if (pr.mine && !pr.gitlab && event !== "COMMENT") throw new Error("GitHub takes only comments on your own pull request.");
+      if (event !== "COMMENT" && doc.headSha !== pr.headSha) throw new Error("There are commits you have not reviewed. Review again first.");
       const chosen = guide.postable(doc).filter((f) => ids.includes(f.id));
       const draft = guide.reviewDraft(doc, body, chosen);
       if (event !== "APPROVE" && !draft.body && !draft.comments.length) throw new Error("Write something or tick a finding first.");
@@ -471,12 +494,11 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
   bb.background.service("resume-reviews", {
     async start() {
       for (const { id, doc } of store.reviews.unfinished()) {
-        const stopped = "bb restarted meanwhile.";
         update(id, (now) => ({
           ...now,
-          ...(now.state === "reviewing" ? { state: "error" as const, error: `${stopped} Review again.`, findings: reopened(now) } : {}),
-          ...(now.verification?.status === "running" ? { verification: { ...now.verification, status: "error" as const, error: stopped } } : {}),
-          ...(now.answers ? { answers: now.answers.map((a) => (a.answer || a.error ? a : { ...a, error: stopped })) } : {}),
+          ...(now.state === "reviewing" ? { state: "error" as const, error: `${RESTARTED} Review again.`, findings: reopened(now) } : {}),
+          ...(now.verification?.status === "running" ? { verification: { ...now.verification, status: "error" as const, error: RESTARTED } } : {}),
+          ...(now.answers ? { answers: now.answers.map((a) => (a.answer || a.error ? a : { ...a, error: RESTARTED })) } : {}),
         }));
         if (doc?.fix) await settle(id).catch((error) => bb.log.warn(`Could not check the fix of ${id}: ${message(error)}`));
       }

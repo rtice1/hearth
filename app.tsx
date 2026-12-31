@@ -805,7 +805,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
         </section>
         {(chatting || task) && showTasks && (
           <aside aria-label={task?.code ? "Changes" : "Tasks"} className={cn("hidden shrink-0 flex-col border-l border-border-seam @4xl:flex", task?.code ? "w-[46%] max-w-2xl" : "w-80")}>
-            {task?.code ? <Changes id={task.id} task={task} /> : list(task ? "h-14" : "h-12")}
+            {task?.code ? <Changes key={task.id} id={task.id} task={task} /> : list(task ? "h-14" : "h-12")}
           </aside>
         )}
       </div>

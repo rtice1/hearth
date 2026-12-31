@@ -99,7 +99,7 @@ function Request({ task, code, run, disabled }: { task: TaskView; code: CodeView
               <DropdownMenuContent align="start">
                 {/* GitLab decides between a merge commit and a rebase in the project's settings. */}
                 {([["merge", "Merge now"], ["squash", "Squash into one commit"], ["rebase", "Rebase"]] as const).filter(([method]) => method !== "rebase" || !pull.gitlab).map(([method, label]) => (
-                  <DropdownMenuItem key={method} onSelect={() => void run(rpc.call("merge_pull", { id: task.id, method }))}>{label}</DropdownMenuItem>
+                  <DropdownMenuItem key={method} onSelect={() => void run(rpc.call("merge_pull", { id: task.id, method, head: pull.headSha }))}>{label}</DropdownMenuItem>
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
