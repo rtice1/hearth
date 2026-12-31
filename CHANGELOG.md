@@ -8,6 +8,16 @@ What changed for people who use Hearth. The format follows [Keep a Changelog](ht
 
 - Right-click a channel, group, task, library file or schedule for its actions. On a phone the same actions are in the menus you can tap.
 - Channels can be deleted, from a right click or the menu under the channel's name. Archiving is still there for keeping everything.
+- Code reviews explain a change: a summary, its risk, the diff in the order to read it, and findings on their lines. You can comment on a line, ask about any part, dismiss a finding, and pick what the agent fixes. A fix is reviewed again by itself.
+- **Reviews** in the sidebar: paste the link of any GitHub pull request or GitLab merge request to have it reviewed. You can send your own review from there, with the findings you tick.
+- **Ship** on a coding task has the changes reviewed and fixed, opens the pull or merge request, and watches it. Merging stays yours.
+- GitLab merge requests work everywhere GitHub pull requests do. This needs the `glab` tool.
+- A check command per channel, such as `npm test`, runs beside each review of a task.
+- A reviewer of your choice for all channels, in Everything's settings.
+
+### Changed
+
+- A review is no longer a chat of its own. The reviewer now runs beside bb and can only read. Earlier review chats can still be opened, but their findings are not carried over.
 
 ## [0.1.1] - 2026-12-30
 

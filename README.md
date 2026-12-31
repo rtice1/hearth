@@ -11,7 +11,8 @@ The way of working is inspired by Duet and Raycast Agents. No code was copied fr
 - **Tasks:** see what is working, what needs you and what is done. A big task can split among up to 6 helpers.
 - **Schedules:** repeating tasks, a morning brief, check-ins, quiet hours and a daily limit.
 - **Library and search:** the documents, pages, images and tables that agents make, and one search across everything.
-- **Coding tasks:** in a git project, each task works in its own worktree. Changes, a second agent's review and the pull request show beside the chat.
+- **Coding tasks:** in a git project, each task works in its own worktree. Its changes, their review and its pull or merge request show beside the chat. **Ship** has the work reviewed and fixed, opens the request and watches it. You merge.
+- **Code reviews:** a read-only agent explains a change in the order to read it and marks problems on their lines. Paste the link of any GitHub or GitLab request to have it reviewed, and send your own review from there.
 - **Memory:** notes per channel. Notes in Everything reach every channel.
 - **Connectors:** choose which MCP servers each channel may use.
 - **Claude Code chats:** continue a recent one in a new channel.
@@ -22,7 +23,8 @@ The way of working is inspired by Duet and Raycast Agents. No code was copied fr
 - bb 0.52 or newer. Built and tested with 0.52.1 on macOS only.
 - Claude Code or Pi, installed and signed in. Other agents are not offered.
 - bb's Tasks plugin. A fresh bb does not have it.
-- For pull requests: a GitHub project and the [`gh`](https://cli.github.com) tool, signed in with `gh auth login`.
+- For GitHub: the [`gh`](https://cli.github.com) tool, signed in with `gh auth login`.
+- For GitLab: the [`glab`](https://gitlab.com/gitlab-org/cli) tool, signed in with `glab auth login`.
 
 ## Install
 
@@ -68,26 +70,28 @@ These bb plugins are on by default. If you switched one off, you lose what it do
 | Automations | Schedules, the brief and check-ins |
 | Git worktree environment | A separate copy of the project for each coding task |
 | Git | The list of changes |
-| GitHub PR status | Pull request status and merging |
 | Terminals | The terminal beside a coding task |
 | Push Notifications | Alerts, and muting them in quiet hours |
 
 ### Experimental bb APIs
 
-Hearth also uses parts of bb's plugin API that are marked experimental. There is nothing to turn on, but a bb update could break them: the sidebar, the badge in the navigation, icons, file previews, diffs, opening terminals and running `gh`. The chat's look also depends on bb's own page markup. [DECISIONS.md](DECISIONS.md) has the details.
+Hearth also uses parts of bb's plugin API that are marked experimental. There is nothing to turn on, but a bb update could break them: the sidebar, the badge in the navigation, icons, file previews, diffs and opening terminals. The chat's look also depends on bb's own page markup. [DECISIONS.md](DECISIONS.md) has the details.
 
 ## Good to know
 
 - **Off at first:** the morning brief, check-ins, channel summaries and Auto-fix. Schedules made by an agent stay off until you switch them on.
 - **Scheduled work can run without asking.** This is so in channels with full access, and always with Pi, which has no approval mode.
-- **When agents push code:** after you press Open pull request, ask for it in the chat, or send review findings while a pull request is open. With Auto-fix on, they push fixes without asking each time. Agents are told never to merge, but nothing technically blocks them.
+- **When agents push code:** after you press Ship or Only open it, ask for it in the chat, or send review findings while a request is open. With Auto-fix on, they push fixes without asking each time. Agents are told never to merge, but nothing technically blocks them.
+- **Reviews use your agent's account.** A big change is read in up to 4 parts, and each fix is read again. Choose the reviewer in Everything's settings.
+- **Reviewing a link:** its repository must be a project in bb. Its code is read and never run.
+- **Your own review rules:** put them in `.reviewloop.md` in the repository, on the branch changes merge into.
 - **Claude Code chats:** continuing one sends the end of what was said there to the agent that Everything uses, without tool output. The original is only read.
 - **Connectors are shared.** Adding or removing one affects all of bb. One you add from a channel starts switched off in the others.
 
 ### Known limits
 
 - bb's headless browser often stopped partway through a run in testing, also without Hearth.
-- Opening and merging pull requests, Auto-fix and signing in to a connector have automated tests at most. They have not been tried against the real services yet.
+- Merging, Auto-fix, sending a review and signing in to a connector have automated tests at most. They have not been tried against the real services yet.
 - Schedules repeat. There are no one-time ones.
 
 ## Shortcuts
