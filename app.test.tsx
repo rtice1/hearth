@@ -36,10 +36,12 @@ let helping = false;
 /** Set when Packing's chat is outdated: what its update answers. */
 let stale: (() => unknown) | null = null;
 const actions: unknown[] = [];
+/** Set once Travel is deleted, so the list leaves it out. */
+let deleted = false;
 const render = (subPath: string, save?: (input: any) => unknown, component = app.navPanels[0]!.component) =>
   renderSlot({ ...app.navPanels[0]!, component }, { subPath }, {
     rpc: {
-      list: () => ({ channels: [everything, channel, stale ? { ...packing, outdated: true } : packing] }),
+      list: () => ({ channels: [everything, ...(deleted ? [] : [channel]), stale ? { ...packing, outdated: true } : packing] }),
       refresh_chat: () => stale!(),
       set_group: (input: unknown) => (actions.push(input), null),
       rename_group: (input: unknown) => (actions.push(input), null),
@@ -81,7 +83,7 @@ const render = (subPath: string, save?: (input: any) => unknown, component = app
       fix_findings: (input: unknown) => (actions.push(input), null),
       set_autofix: (input: unknown) => (actions.push(input), null),
       archive: (input: unknown) => (actions.push(input), null),
-      delete_channel: (input: unknown) => (actions.push(input), null),
+      delete_channel: (input: unknown) => (actions.push(input), (deleted = true), null),
       remove_item: (input: unknown) => (actions.push(input), null),
       add_task: (input: unknown) => (actions.push(input), null),
       task_action: (input: unknown) => (actions.push(input), null),
@@ -529,5 +531,9 @@ test("deleting a channel asks first", async () => {
   fireEvent.click(page.getByRole("button", { name: "Delete channel" }));
   await waitFor(() => expect(actions).toContainEqual({ id: "c1" }));
   await waitFor(() => expect(JSON.stringify(page.inspection.navigateCalls)).toContain('"replace":true'));
+  // Once the channel is gone, Everything takes its place and the question goes with it.
+  await page.findByRole("button", { name: "Everything" });
+  expect(page.queryByText("Delete Travel?")).toBeNull();
   page.lifecycle.unmount();
+  deleted = false;
 });
