@@ -29,7 +29,7 @@ Switch on a repository and its new requests are reviewed. See "Automatic reviews
 - **Does not:** Copilot users call re-reviews that repeat rejected findings "effectively unusable". Others complain about noise, reviews after a mere merge of the base branch, and the bill.
 - **Left out:** a confidence score, comments posted by themselves.
 
-### 2. Proof of done (this branch)
+### 2. Proof of done (done)
 
 - The "Done when" of a coding task becomes a short list of checks, each a command, a page to look at, or something to read in the code. It is frozen when work starts, and the user can edit it.
 - Hearth runs the commands and takes the screenshots, and keeps them outside the worktree. A fresh reviewer then sees the list, the change and the proof, not what the agent said about it.
@@ -39,7 +39,7 @@ Switch on a repository and its new requests are reviewed. See "Automatic reviews
 - **Tried:** bb can only take a picture of a page while its desktop app is open, so Hearth starts Chrome in the background itself.
 - **Left out for now:** clicking through a page, and recordings. A picture of one page is what could be made reliable.
 
-### 3. Findings that keep their history, and named reviewers
+### 3. Findings that keep their history, and named reviewers (this branch)
 
 - Findings show as open, being fixed, fixed, dismissed or outdated, across rounds. Moved code is shown as moved.
 - Reviewers with a name and their own rules, such as security or database, for chosen paths.

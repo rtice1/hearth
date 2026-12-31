@@ -1,7 +1,7 @@
 // What the reviewer agent is asked and how its reply becomes a review. Pure: no git, no bb.
 import { newLines } from "./diff";
 import { isObj, plural } from "./protocol";
-import type { Finding, Group, Hunk, Phase, PullRequest, Review, ReviewCoverage, RiskLevel, Severity, VerificationStep } from "./protocol";
+import type { Finding, FindingEvent, Group, Hunk, Phase, PullRequest, Review, ReviewCoverage, RiskLevel, Severity, VerificationStep } from "./protocol";
 
 /** Diff text the prompt carries; hunks past it are named, and the agent reads those files itself. */
 const DIFF_BUDGET = 150_000;
@@ -53,6 +53,70 @@ export function changedRows(before: readonly Hunk[], now: readonly Hunk[]): Map<
     changed.set(h.id, rows);
   }
   return changed;
+}
+
+/** The new file's lines that a diff shows, by number. */
+function shownLines(hunks: readonly Hunk[], file: string): Map<number, string> {
+  const lines = new Map<number, string>();
+  for (const h of hunks) {
+    if (h.file !== file) continue;
+    let n = h.newStart;
+    for (const row of h.lines) if (row[0] !== "-") lines.set(n++, row.slice(1).trim());
+  }
+  return lines;
+}
+
+/** A line too short to tell apart, such as a bracket, is not looked for in other places. */
+const TELLING = 6;
+/**
+ * Follows each finding's line from the diff it was placed on to the new one: in its file, in the file's
+ * new name, or in the one other file that has the same line now. What is not found is outdated.
+ */
+export function relocate(findings: readonly Finding[], before: readonly Hunk[], review: Pick<Review, "files" | "hunks">): Finding[] {
+  return findings.map((f) => {
+    if (!f.line) return f;
+    const code = shownLines(before, f.file).get(f.line);
+    if (code === undefined) return f;
+    const file = review.files.find((each) => each.from === f.file && each.status === "renamed")?.path ?? f.file;
+    const at = (path: string) => [...shownLines(review.hunks, path)].filter(([, text]) => text === code).map(([n]) => n);
+    const here = at(file);
+    if (here.includes(f.line)) return { ...f, file };
+    if (code.length >= TELLING) {
+      const from = f.line;
+      if (here.length) return { ...f, file, line: here.reduce((a, b) => (Math.abs(b - from) < Math.abs(a - from) ? b : a)) };
+      const elsewhere = [...new Set(review.hunks.map((h) => h.file))].filter((path) => path !== file).flatMap((path) => at(path).map((line) => ({ file: path, line })));
+      if (elsewhere.length === 1) return { ...f, ...elsewhere[0]! };
+    }
+    return { ...f, file, line: undefined, ...(f.status === "open" || f.status === "fixing" ? { outdated: true } : {}) };
+  });
+}
+
+const MAX_EVENTS = 30;
+/** Notes on each finding what just happened to it. Every save goes through here, so no change is missed. */
+export function track(before: Review | null, after: Review, now = Date.now()): Review {
+  if (before?.findings === after.findings) return after;
+  const old = new Map(before?.findings.map((f) => [f.id, f]));
+  const place = (f: Finding) => `${f.file}${f.line ? `:${f.line}` : ""}`;
+  const findings = after.findings.map((f): Finding => {
+    const was = old.get(f.id);
+    const events: Omit<FindingEvent, "round" | "at">[] = [];
+    let history = f.history ?? [];
+    if (!was) events.push({ what: "found" });
+    else {
+      if (f.line && was.line && place(f) !== place(was)) {
+        // The diff and then the reviewer can both move it in one round. Only where it ended counts.
+        const last = history.at(-1);
+        const again = last?.what === "moved" && last.round === after.round;
+        if (again) history = history.slice(0, -1);
+        const from = again ? last.note!.split(" -> ")[0]! : place(was);
+        if (from !== place(f)) events.push({ what: "moved", note: `${from} -> ${place(f)}` });
+      }
+      const what = { fixing: "sent", fixed: "fixed", dismissed: "dismissed", open: was.status === "fixing" ? "open" : "reopened" } as const;
+      if (f.status !== was.status) events.push({ what: what[f.status], ...(f.note && f.status !== "fixing" ? { note: f.note } : {}) });
+    }
+    return events.length || history !== (f.history ?? history) ? { ...f, history: [...history, ...events.map((e) => ({ ...e, round: after.round, at: now }))].slice(-MAX_EVENTS) } : f;
+  });
+  return { ...after, findings };
 }
 
 /**
@@ -496,7 +560,7 @@ export function applyReply(review: Review, reply: string): Review {
     const verdict = verdicts.get(f.id);
     // The reviewer may say a fix is wrong: that finding is open again. A dismissed one stays dismissed.
     if (f.status === "fixed" && verdict?.status === "open")
-      return { ...f, status: "open", note: text(verdict.note, 1000) || RAISED_AGAIN, line: shown(f.file, verdict.line) ?? shown(f.file, f.line) };
+      return { ...f, status: "open", note: text(verdict.note, 1000) || RAISED_AGAIN, line: shown(f.file, verdict.line) ?? shown(f.file, f.line), outdated: undefined };
     if ((f.status !== "open" && f.status !== "fixing") || (f.status === "open" && f.source)) return f;
     // Only an explicit "fixed" settles a finding; a missing or odd verdict leaves it open.
     return {
@@ -505,6 +569,7 @@ export function applyReply(review: Review, reply: string): Review {
       note: text(verdict?.note, 1000) || undefined,
       // A fix moves code: take the reviewer's new line, else the old one if the diff still has it.
       line: shown(f.file, verdict?.line) ?? shown(f.file, f.line),
+      ...(verdict ? { outdated: undefined } : {}),
     };
   });
   let next = review.nextFinding;
@@ -632,6 +697,71 @@ export function mergeReplies(review: Review, parts: readonly (readonly string[])
     ...(failed > 0 ? { failedHunks: failed } : {}),
   };
   return applyReply({ ...review, ...(coverage ? { coverage } : {}) }, JSON.stringify(merged));
+}
+
+/** A reviewer with a name and rules of its own, for the files that match `paths`: patterns with commas between, or empty for all. */
+export type Named = { name: string; rules: string; paths: string; on: boolean };
+
+/** `*` stops at a slash and `**` does not. A pattern without a slash fits a name in any folder, and one that ends in a slash all of a folder. */
+export function matches(paths: string, file: string): boolean {
+  const patterns = paths.split(",").map((p) => p.trim().replace(/^\.?\//, "")).filter(Boolean);
+  return (
+    !patterns.length ||
+    patterns.some((p) => {
+      const whole = p.endsWith("/") ? `${p}**` : p.includes("/") ? p : `**/${p}`;
+      const source = whole.replace(/\*\*\/|\*\*|\*|\?|[^*?]+/g, (part) => ({ "**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]" })[part] ?? part.replace(/[.+^${}()|[\]\\]/g, "\\$&"));
+      return new RegExp(`^${source}$`, "i").test(file);
+    })
+  );
+}
+
+/** What a named reviewer is asked, or null when nothing in its files is new. */
+export function namedPrompt(review: Review, named: Named, lastHunks?: readonly Hunk[], memory: readonly DismissedPattern[] = []): string | null {
+  const hunks = review.hunks.filter((h) => matches(named.paths, h.file));
+  if (!hunks.length || (lastHunks && ![...changedRows(lastHunks, hunks).values()].some((rows) => rows.size))) return null;
+  const files = review.files.filter((f) => matches(named.paths, f.path));
+  // The main reviewer judges what is still open.
+  const findings = review.findings.filter((f) => f.status === "fixed" || f.status === "dismissed");
+  return reviewPrompt(
+    { ...review, hunks, files, findings },
+    `You are the reviewer called ${JSON.stringify(named.name)}. Another reviewer reads the whole change, so report only what your own rules below are about, and nothing else. Leave summary empty, and groups, verification and previous as empty lists.\n\nYour rules:\n${named.rules}`,
+    lastHunks,
+    memory,
+  );
+}
+
+/** In a real review the same problem scored 0.6 and different ones on the same line up to 0.28. */
+const SAME_PROBLEM = 0.45;
+/** The share of the shorter finding's words that the other one has too. */
+function likeness(a: Pick<Finding, "title" | "detail">, b: Pick<Finding, "title" | "detail">): number {
+  const [x, y] = [a, b].map((f) => new Set(`${f.title} ${f.detail}`.toLowerCase().match(/\p{L}{4,}/gu) ?? [])) as [Set<string>, Set<string>];
+  return [...x].filter((word) => y.has(word)).length / Math.max(1, Math.min(x.size, y.size));
+}
+
+/** Adds what a named reviewer found. What is known already gets no second card. */
+export function addNamed(review: Review, name: string, reply: string): Review {
+  const read = applyReply({ ...review, findings: [] }, JSON.stringify({ findings: replyJson(reply).findings }));
+  const findings = [...review.findings];
+  let found = 0;
+  for (const f of read.findings) {
+    const same = findings.findIndex((e) => claim(e.file, e.title) === claim(f.file, f.title));
+    const old = findings[same];
+    if (old) {
+      if (old.status !== "fixed" || f.severity === "info") continue;
+      findings[same] = { ...old, severity: f.severity, detail: f.detail, suggestion: f.suggestion, line: f.line, status: "open", note: RAISED_AGAIN };
+    } else {
+      // The same problem in other words, on the same line: one card, with both explanations.
+      const alike = findings.map((e) => (f.line && e.status === "open" && !e.source && e.file === f.file && e.line === f.line ? likeness(e, f) : 0));
+      const near = alike.indexOf(Math.max(...alike));
+      const other = (alike[near] ?? 0) >= SAME_PROBLEM ? findings[near] : undefined;
+      // It said so in an earlier round already.
+      if (other && (other.by === name || other.also?.includes(name))) continue;
+      if (other) findings[near] = { ...other, also: [...(other.also ?? []), name], severity: SEVERITIES[Math.min(SEVERITIES.indexOf(other.severity), SEVERITIES.indexOf(f.severity))]!, detail: `${other.detail}\n\n${name}: ${f.title}. ${f.detail}`.slice(0, 8000) };
+      else findings.push({ ...f, by: name });
+    }
+    found++;
+  }
+  return { ...review, findings, nextFinding: read.nextFinding, readers: [...(review.readers ?? []), { name, found }] };
 }
 
 /** The one extra call for a review read in parts: an overall summary from the parts' summaries and findings only. */

@@ -1629,6 +1629,22 @@ test("a review explains the change, sends only picked findings and checks the fi
   expect((await t.settled()).findings).toMatchObject([{ id: "F1", status: "fixed" }, { id: "F2", status: "open" }]);
 });
 
+test("named reviewers add findings beside the main one, and one that fails does not fail the review", async () => {
+  const t = await withRepo();
+  const named = (name: string, paths = "") => ({ name, rules: `Rules of ${name}`, paths, on: true });
+  await expect(t.call("save_named_reviewers", { reviewers: [named("Security"), named("security")] })).rejects.toThrow("its own name");
+  await t.call("save_named_reviewers", { reviewers: [named("Security"), named("Database", "*.sql"), named("Speed"), { ...named("Off"), on: false }] });
+  reviewer.mockImplementation(async (_cwd: string, prompt: string) => {
+    if (prompt.includes("Rules of Speed")) throw new Error("Out of credit");
+    return prompt.includes("Rules of Security") ? reply({ findings: [{ ...wrong, title: "Not checked", line: undefined }] }) : reply({ findings: [wrong] });
+  });
+  await t.call("start_review", { id: t.id });
+  const doc = await t.settled();
+  expect(doc.findings).toMatchObject([{ id: "F1", title: "Subtracts", history: [{ what: "found", round: 1 }] }, { id: "F2", title: "Not checked", by: "Security" }]);
+  expect(doc.readers).toEqual([{ name: "Security", found: 1 }, { name: "Speed", error: "Out of credit" }]);
+  expect(reviewer).toHaveBeenCalledTimes(3);
+});
+
 test("a dismissed finding is remembered, a comment and a question land in the review", async () => {
   const t = await withRepo();
   reviewer.mockResolvedValue(reply({ findings: [wrong] }));

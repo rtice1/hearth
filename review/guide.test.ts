@@ -3,6 +3,7 @@ import { test } from "vitest";
 import { parseDiff } from "./diff";
 import {
   addComment,
+  addNamed,
   applyReply,
   askPrompt,
   coverageGaps,
@@ -14,16 +15,20 @@ import {
   inlineOk,
   MAX_REVIEW_CALLS,
   mergeReplies,
+  matches,
   mergeThreads,
+  namedPrompt,
   overviewPrompt,
   phaseOf,
   phaseText,
   postable,
   postPreview,
+  relocate,
   rememberDismissed,
   reviewDraft,
   reviewParts,
   reviewPrompt,
+  track,
 } from "./guide";
 import { type Hunk, type PullRequest, type Review } from "./protocol";
 
@@ -732,4 +737,82 @@ test("merged replies keep the caps on groups and new findings", () => {
   assert.equal(merged.groups.at(-1)?.title, "Other changes");
   assert.equal(merged.groups.flatMap((g) => g.hunks).length, 160);
   assert.equal(merged.findings.length, 100);
+});
+
+const hunk = (id: string, file: string, newStart: number, ...lines: string[]): Hunk => ({ id, file, oldStart: newStart, newStart, lines });
+const withFindings = (hunks: Hunk[], findings: any[], more: object = {}): Review =>
+  ({ round: 1, files: [], hunks, groups: [], findings: findings.map((f, i) => ({ id: `F${i + 1}`, severity: "bug", detail: "", title: `T${i}`, status: "open", ...f })), nextFinding: findings.length + 1, ...more }) as unknown as Review;
+
+test("a finding follows its line within a file, to a new name and to another file, and is outdated once it is gone", () => {
+  const before = [hunk("h1", "a.ts", 1, "+const total = 1;", "+}", "+removeEverything();")];
+  const move = (hunks: Hunk[], line: number, files: any[] = []) => relocate(withFindings(before, [{ file: "a.ts", line }]).findings, before, { hunks, files })[0]!;
+  assert.deepEqual([move(before, 1).line, move(before, 1).outdated], [1, undefined]);
+  assert.equal(move([hunk("h1", "a.ts", 5, "+x", "+const total = 1;")], 1).line, 6);
+  const renamed = move([hunk("h1", "b.ts", 1, "+const total = 1;")], 1, [{ path: "b.ts", from: "a.ts", status: "renamed" }]);
+  assert.deepEqual([renamed.file, renamed.line], ["b.ts", 1]);
+  const elsewhere = move([hunk("h1", "a.ts", 1, "+x"), hunk("h2", "c.ts", 9, "+removeEverything();")], 3);
+  assert.deepEqual([elsewhere.file, elsewhere.line, elsewhere.outdated], ["c.ts", 9, undefined]);
+  // Two places have it, or it is only a bracket: a guess would point at the wrong code.
+  assert.equal(move([hunk("h1", "b.ts", 1, "+removeEverything();"), hunk("h2", "c.ts", 1, "+removeEverything();")], 3).outdated, true);
+  assert.deepEqual([move([hunk("h1", "a.ts", 1, "+x", "+y", "+z", "+}")], 2).outdated, move([hunk("h1", "a.ts", 1, "+x")], 1).line], [true, undefined]);
+});
+
+test("a finding keeps what happened to it, and saving the same again adds nothing", () => {
+  let review = track(null, withFindings([], [{ file: "a.ts", line: 1 }]), 1);
+  const next = (patch: object, round = 1) => (review = track(review, { ...review, round, findings: review.findings.map((f) => ({ ...f, ...patch })) }, 2));
+  next({ status: "fixing" });
+  next({ line: 9 }, 2);
+  next({ status: "open", note: "Half of it", line: 4 }, 2);
+  next({});
+  next({ status: "dismissed", note: undefined }, 2);
+  next({ status: "open" }, 2);
+  assert.deepEqual(review.findings[0]!.history!.map((e) => [e.round, e.what, e.note]), [
+    [1, "found", undefined],
+    [1, "sent", undefined],
+    [2, "moved", "a.ts:1 -> a.ts:4"],
+    [2, "open", "Half of it"],
+    [2, "dismissed", undefined],
+    [2, "reopened", undefined],
+  ]);
+});
+
+test("a named reviewer reads only its files, and only when something in them is new", () => {
+  for (const [paths, file, fits] of [
+    ["", "a.ts", true], ["*.sql", "db/x.sql", true], ["*.sql", "x.sql.ts", false], ["migrations/", "migrations/a/b.ts", true], ["migrations/", "src/migrations/b.ts", false],
+    ["**/migrations/**", "src/migrations/b.ts", true], ["src/*.ts", "src/a/b.ts", false], ["src/**/*.ts", "src/b.ts", true], ["x, ./src/a.ts", "src/a.ts", true], ["a.ts", "abts", false],
+  ] as const) assert.equal(matches(paths, file), fits, `${paths} on ${file}`);
+  const review = withFindings([hunk("h1", "a.ts", 1, "+code();"), hunk("h2", "x.sql", 1, "+drop table t;")], [], { branch: "b", base: "main" });
+  const named = { name: "Database", rules: "No drops", paths: "*.sql", on: true };
+  const prompt = namedPrompt(review, named)!;
+  assert.ok(prompt.includes("No drops") && prompt.includes("drop table t") && !prompt.includes("code();"));
+  assert.equal(namedPrompt(review, { ...named, paths: "*.py" }), null);
+  assert.equal(namedPrompt(review, named, [hunk("h9", "x.sql", 4, "+drop table t;")]), null);
+});
+
+const PATHS = { title: "`/receipt` can read files outside `receipts/`", detail: "`name` is appended to `receipts/` without any check. `GET /receipt?name=../server.js` returns the server source, and enough `../` reaches system files. Any file the Node process can read is exposed. `listen(port)` gives no host, so the server is not limited to localhost." };
+const CRASH = { title: "A missing or unknown receipt name stops the server", detail: "`readFileSync` throws and nothing in the request handler catches it. `GET /receipt` reads `receipts/null`, `?name=nope` reads a file that does not exist, and `?name=` reads the directory itself. Each throws (ENOENT or EISDIR), so one request should end the Node process for all users." };
+const SAID = [
+  { title: "Path traversal in /receipt lets any client read server files", detail: "`name` is joined to `receipts/` without any check. Anyone who can reach the port can request `/receipt?name=../server.js` and get that file back. This includes the source, `.env` files, keys and anything else the server process can read. `listen(port)` sets no host, so the server accepts connections on all network interfaces, not only localhost." },
+  { title: "One bad /receipt request stops the whole server", detail: "`readFileSync` throws inside the request handler and nothing catches it, so the Node process exits. Any client can trigger it with `/receipt` (reads `receipts/null`, ENOENT) or `/receipt?name=` (reads the directory, EISDIR). The tip page then stays down until someone restarts the server." },
+  { title: "Receipts are served with no permission check", detail: "The route returns a receipt to any caller who supplies a file name. There is no authentication or ownership check, so anyone on the network who knows or guesses a name, such as a sequential number or a date, can read another person's receipt." },
+];
+test("a named reviewer joins the card that says the same, and other problems on that line get their own", () => {
+  const on = { file: "a.ts", line: 1 };
+  const review = withFindings([hunk("h1", "a.ts", 1, "+one")], [{ ...on, ...PATHS, severity: "warning" }, { ...on, ...CRASH }]);
+  const next = addNamed(review, "Security", JSON.stringify({ findings: SAID.map((f) => ({ ...f, ...on, severity: "bug" })) }));
+  assert.deepEqual(next.findings.map((f) => [f.severity, f.by, f.also]), [["bug", undefined, ["Security"]], ["bug", undefined, ["Security"]], ["bug", "Security", undefined]]);
+  assert.ok(next.findings[0]!.detail.includes(PATHS.detail) && next.findings[0]!.detail.includes(SAID[0]!.detail));
+  assert.ok(next.findings[1]!.detail.includes(SAID[1]!.detail));
+  // The next round says it again in other words.
+  const again = addNamed(next, "Security", JSON.stringify({ findings: SAID.map((f) => ({ ...f, ...on, severity: "bug", title: `Still: ${f.title}` })) }));
+  assert.deepEqual(again.findings, next.findings);
+});
+
+test("a named reviewer reopens what was fixed, repeats nothing and touches nothing else", () => {
+  const review = withFindings([hunk("h1", "a.ts", 1, "+one", "+two")], [{ file: "a.ts", title: "Known" }, { file: "a.ts", title: "Gone", status: "fixed" }]);
+  const say = (title: string, line?: number) => ({ title, file: "a.ts", line, severity: "bug", detail: "Why" });
+  const next = addNamed(review, "Security", JSON.stringify({ findings: [say("known"), say("Gone"), say("New", 2)], previous: [{ id: "F1", status: "fixed" }] }));
+  assert.deepEqual(next.findings.map((f) => [f.title, f.status, f.by]), [["Known", "open", undefined], ["Gone", "open", undefined], ["New", "open", "Security"]]);
+  assert.equal(new Set(next.findings.map((f) => f.id)).size, 3);
+  assert.deepEqual(next.readers, [{ name: "Security", found: 2 }]);
 });

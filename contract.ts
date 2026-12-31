@@ -140,6 +140,14 @@ export const checksSchema = z.object({
 });
 export type Checks = z.infer<typeof checksSchema>;
 
+export const namedSchema = z.object({
+  name: z.string().trim().min(1).max(40),
+  rules: z.string().trim().min(1).max(4000),
+  /** Patterns with commas between. Empty: all files. */
+  paths: z.string().trim().max(500),
+  on: z.boolean(),
+});
+
 /** The review of a task's changes, or of a request opened by its link. */
 export const reviewSchema = z.object({
   /** 0 when there is none yet. */
@@ -293,6 +301,9 @@ export const rpcContract = defineRpcContract({
   auto_reviews: { input: z.null(), output: autoReviewsSchema },
   set_auto_review: { input: z.object({ repo: z.string().min(1).max(300), on: z.boolean() }), output: z.null() },
   set_auto_limit: { input: z.object({ perDay: z.number().int().min(1).max(200) }), output: z.null() },
+  /** Reviewers with a name and rules of their own. */
+  named_reviewers: { input: z.null(), output: z.object({ reviewers: z.array(namedSchema) }) },
+  save_named_reviewers: { input: z.object({ reviewers: z.array(namedSchema).max(4) }), output: z.null() },
   review_settings: { input: idInput, output: z.object({ reviewer: z.object({ providerId: z.string(), model: z.string() }).nullable(), check: z.string(), prove: z.boolean() }) },
   /** Has checks suggested for a task, in place of the ones it has. */
   suggest_checks: { input: idInput, output: z.null() },
