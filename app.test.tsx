@@ -18,7 +18,17 @@ const task = {
 const packing = { ...channel, id: "c2", name: "Packing", status: "unread", group: "Trips" };
 const plan = { id: "s1", channelId: "c1", title: "Check fares", instructions: "Look", cron: "30 8 * * 1-5", on: true, nextRunAt: Date.now() + 1000, last: null, itemId: null };
 const item = { id: "f1", taskId: "k1", channelId: "c1", hostId: "h1", path: "/work/my plan.md", title: "Rail plan", type: "document", excerpt: "By train", pinned: false, updatedAt: 1 };
-const finding = (title: string, priority: string) => ({ id: title, title, priority, detail: "Why", file: "a.ts", line: 1, sent: false });
+const pull = {
+  number: 7, title: "Fix add", state: "open", url: "https://github.com/me/app/pull/7", author: "ann", base: "main", head: "bb/fix", mergeable: "yes",
+  headSha: "s1", decision: "", checks: { passing: 1, failing: 1, pending: 0 }, mine: false,
+};
+const finding = (id: string, severity: string) => ({ id, severity, title: id, detail: "Why", file: "a.ts", line: 1, status: "open" });
+const reviewDoc = {
+  branch: "bb/fix", base: "main", baseSha: "s0", headSha: "s1", headNow: "s1", dirty: false, pr: pull, state: "ready", startedAt: 1, round: 1, summary: "Adds numbers.",
+  files: [{ path: "a.ts", status: "modified", adds: 1, dels: 1, hunks: ["h1"] }, { path: "x.lock", status: "modified", adds: 9, dels: 9, hunks: [], skipped: "lockfile" }],
+  hunks: [{ id: "h1", file: "a.ts", oldStart: 1, newStart: 1, lines: ["-const a = 1;", "+const a = 2;"] }],
+  groups: [{ title: "The sum", explanation: "Look here", hunks: ["h1"] }], findings: [finding("Big", "bug"), finding("Small", "info")], nextFinding: 3,
+};
 let coding = false;
 /** How often the task list was asked for. */
 let loaded = 0;
@@ -56,11 +66,18 @@ const render = (subPath: string, save?: (input: any) => unknown, component = app
       sessions: () => ({ sessions: [{ id: "s9", title: "Fix the login page", folder: "/work/app", at: 1 }] }),
       import_session: (input: unknown) => (actions.push(input), { id: "c2" }),
       code: () => ({
-        branch: "bb/fix", base: "main", problem: null, pullNote: null, autofix: { on: false, tries: 0, max: 3, note: null },
+        branch: "bb/fix", base: "main", problem: null, ship: 0, autofix: { on: false, tries: 0, max: 3, note: null }, pull,
         files: [{ path: "a.ts", previousPath: null, kind: "modified", additions: 2, deletions: 1, patch: null }],
-        pull: { number: 7, title: "Fix add", state: "open", url: "https://github.com/me/app/pull/7", checks: { state: "failing", total: 2, passed: 1, failed: 1 }, review: "none", mergeability: "mergeable" },
-        review: { id: "r1", state: "done", threadId: null, findings: [finding("Big", "high"), finding("Small", "low")] },
       }),
+      review: ({ since }: { since: number }) => ({ updatedAt: 5, doc: since === 5 ? null : reviewDoc, busy: false, progress: null, url: null }),
+      refresh_review: () => null,
+      review_settings: () => ({ reviewer: null, check: "npm test" }),
+      linked_reviews: () => ({ reviews: [{ id: "v1", url: pull.url, title: "Fix add", repo: "github.com/me/app", ref: "#7", author: "ann", state: "ready", open: 2, updatedAt: 1 }] }),
+      open_link: (input: unknown) => (actions.push(input), { id: "v2" }),
+      ship: (input: unknown) => (actions.push(input), null),
+      comment_line: (input: unknown) => (actions.push(input), null),
+      submit_review: (input: unknown) => (actions.push(input), "Sent to GitHub."),
+      remove_review: (input: unknown) => (actions.push(input), null),
       fix_findings: (input: unknown) => (actions.push(input), null),
       set_autofix: (input: unknown) => (actions.push(input), null),
       archive: (input: unknown) => (actions.push(input), null),
@@ -331,17 +348,55 @@ test("a coding task shows its pull request, and only ticked findings are fixed",
   coding = true;
   localStorage.setItem("channels:tasks-open", "no");
   const page = render("task/k4");
-  fireEvent.click(await page.findByRole("button", { name: "Changes" }));
-  await page.findByText("1 of 2 checks failed.");
-  // A failing pull request cannot be merged from here.
-  expect((page.getByRole("button", { name: "Merge" }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(page.getByRole("button", { name: "Fix 1 selected" }));
-  await waitFor(() => expect(actions.at(-1)).toEqual({ id: "k4", findings: ["Big"] }));
-  fireEvent.click(page.getByRole("switch", { name: "Auto-fix" }));
-  await waitFor(() => expect(actions.at(-1)).toEqual({ id: "k4", on: true }));
+  try {
+    fireEvent.click(await page.findByRole("button", { name: "Changes" }));
+    await page.findByText("1 of 2 checks failed.");
+    // A failing pull request cannot be merged from here.
+    expect((page.getByRole("button", { name: "Merge" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(page.getByRole("button", { name: "Fix 1 selected" }));
+    await waitFor(() => expect(actions.at(-1)).toEqual({ id: "k4", findings: ["Big"] }));
+    fireEvent.click(page.getByRole("switch", { name: "Auto-fix" }));
+    await waitFor(() => expect(actions.at(-1)).toEqual({ id: "k4", on: true }));
+    actions.length = 0;
+    await waitFor(() => expect((page.getByRole("button", { name: "Ship" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(page.getByRole("button", { name: "Ship" }));
+    await waitFor(() => expect(actions).toEqual([{ id: "k4", on: true }]));
+  } finally {
+    page.lifecycle.unmount();
+    localStorage.removeItem("channels:tasks-open");
+    coding = false;
+  }
+});
+
+test("a pasted link opens a guided review, where lines take comments and only a press sends", async () => {
+  const list = render("reviews");
+  await list.findByText("2 findings");
+  fireEvent.change(list.getByLabelText("Link to a pull or merge request"), { target: { value: "https://gitlab.com/a/b/-/merge_requests/3" } });
+  fireEvent.click(list.getByRole("button", { name: "Review" }));
+  await waitFor(() => expect(JSON.stringify(list.inspection.navigateCalls.at(-1))).toContain("review/v2"));
+  fireEvent.contextMenu(list.getByRole("button", { name: /Fix add/ }));
+  fireEvent.click(await list.findByRole("menuitem", { name: "Remove this review" }));
+  await waitFor(() => expect(actions.at(-1)).toEqual({ id: "v1" }));
+  list.lifecycle.unmount();
+
+  const page = render("review/v1");
+  await page.findByText("The sum");
+  await page.findByText(/Not reviewed: x.lock \(lock file\)/);
+  // No agent works on somebody else's request.
+  expect(page.queryByRole("button", { name: /^Fix/ })).toBeNull();
+  expect(page.queryByRole("button", { name: "Ship" })).toBeNull();
+  fireEvent.click(page.getByRole("button", { name: "Comment on line 1" }));
+  fireEvent.change(page.getByRole("textbox", { name: "Comment on line 1" }), { target: { value: "Name it" } });
+  fireEvent.click(page.getAllByRole("button", { name: "Send" }).find((each) => !(each as HTMLButtonElement).disabled)!);
+  await waitFor(() => expect(actions.at(-1)).toEqual({ id: "v1", hunk: "h1", line: 1, text: "Name it" }));
+  fireEvent.click(page.getByText("Send a review to GitHub"));
+  expect((page.getByRole("button", { name: "Comment" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(page.getByRole("checkbox", { name: "Big" }));
+  await page.findByText(/\*\*Bug: Big\*\*/);
+  fireEvent.click(page.getByRole("button", { name: "Request changes" }));
+  await waitFor(() => expect(actions.at(-1)).toEqual({ id: "v1", event: "REQUEST_CHANGES", body: "", findings: ["Big"] }));
+  await page.findByText("Sent to GitHub.");
   page.lifecycle.unmount();
-  localStorage.removeItem("channels:tasks-open");
-  coding = false;
 });
 
 test("helpers sit under their task, and only a question from one is for the user", async () => {
