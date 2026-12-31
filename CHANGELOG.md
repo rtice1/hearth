@@ -4,6 +4,11 @@ What changed for people who use Hearth. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+### Added
+
+- Right-click a channel, group, task, library file or schedule for its actions. On a phone the same actions are in the menus you can tap.
+- Channels can be deleted, from a right click or the menu under the channel's name. Archiving is still there for keeping everything.
+
 ## [0.1.1] - 2026-12-30
 
 ### Added

@@ -573,5 +573,23 @@ export function openStore(storage: BbPluginApi["storage"]) {
       db
         .prepare("UPDATE channels SET archived_at = ? WHERE id = ? AND kind = 'channel'")
         .run(archived ? Date.now() : null, id),
+    /** Every chat a channel had: its own, the copies made of them, its tasks' and their reviews'. */
+    chatsOf: (id: string) =>
+      db
+        .prepare<{ id: string }, string>(
+          `SELECT thread_id FROM channel_threads WHERE channel_id = @id
+           UNION SELECT old_id FROM chat_copies WHERE thread_id IN (SELECT thread_id FROM channel_threads WHERE channel_id = @id)
+           UNION SELECT thread_id FROM task_links WHERE channel_id = @id AND thread_id IS NOT NULL
+           UNION SELECT thread_id FROM reviews WHERE thread_id IS NOT NULL AND link_id IN (SELECT id FROM task_links WHERE channel_id = @id)`,
+        )
+        .pluck()
+        .all({ id }),
+    remove: db.transaction((id: string) => {
+      db.prepare("DELETE FROM chat_copies WHERE thread_id IN (SELECT thread_id FROM channel_threads WHERE channel_id = ?)").run(id);
+      db.prepare("DELETE FROM reviews WHERE link_id IN (SELECT id FROM task_links WHERE channel_id = ?)").run(id);
+      for (const table of ["memories", "channel_connectors", "library", "task_links", "channel_threads"])
+        db.prepare(`DELETE FROM ${table} WHERE channel_id = ?`).run(id);
+      db.prepare("DELETE FROM channels WHERE id = ? AND kind = 'channel'").run(id);
+    }),
   };
 }

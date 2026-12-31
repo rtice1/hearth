@@ -9,9 +9,6 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
@@ -19,7 +16,7 @@ import { Input } from "@/components/ui/input";
 import { ListLoadingPlaceholder } from "@/components/ui/list-loading-placeholder";
 import { SettingsRowList, SettingsSection, SettingsWithControl } from "@/components/ui/settings-section";
 import { Textarea } from "@/components/ui/textarea";
-import { ChannelsSidebar, groupsOf, inOrder, isBlocked, NEW, PANEL, useChannels } from "./app-sidebar";
+import { ChannelActions, ChannelsSidebar, groupsOf, inOrder, isBlocked, NEW, PANEL, useChannels } from "./app-sidebar";
 import { cn } from "@/lib/utils";
 import { ConnectorSettings, ImportPage, MemorySettings } from "./app-reach";
 import { ProactiveSettings } from "./app-schedules";
@@ -503,20 +500,8 @@ function SettingsForm({ channel, defaults, group, onSaved, refetch }: {
 const TASKS_OPEN = "channels:tasks-open";
 
 /** The channel's name, which opens its menu. */
-function ChannelMenu({ channel, groups, openSettings, onNewGroup, onError, refetch }: {
-  channel: ChannelView;
-  groups: string[];
-  onNewGroup: () => void;
-  openSettings: () => void;
-  onError: (error: string | null) => void;
-  refetch: () => void;
-}) {
-  const rpc = useRpc<typeof rpcContract>();
-  const run = (work: Promise<unknown>) => {
-    onError(null);
-    work.then(refetch, (cause) => onError(messageOf(cause)));
-  };
-  const { id, archived } = channel;
+function ChannelMenu(props: Parameters<typeof ChannelActions>[0]) {
+  const { channel } = props;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -527,34 +512,39 @@ function ChannelMenu({ channel, groups, openSettings, onNewGroup, onError, refet
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
-        <DropdownMenuItem onSelect={openSettings}>Settings</DropdownMenuItem>
-        {channel.kind === "channel" && (
-          <>
-            {!archived && (
-              <>
-                <DropdownMenuItem onSelect={() => run(rpc.call("move", { id, by: -1 }))}>Move up</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => run(rpc.call("move", { id, by: 1 }))}>Move down</DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel>Move to group</DropdownMenuLabel>
-                {groups.filter((g) => g !== channel.group).map((group) => (
-                  <DropdownMenuItem key={group} onSelect={() => run(rpc.call("set_group", { id, group }))}>
-                    {group}
-                  </DropdownMenuItem>
-                ))}
-                {channel.group && (
-                  <DropdownMenuItem onSelect={() => run(rpc.call("set_group", { id, group: null }))}>No group</DropdownMenuItem>
-                )}
-                <DropdownMenuItem onSelect={onNewGroup}>New group</DropdownMenuItem>
-              </>
-            )}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => run(rpc.call("archive", { id, archived: !archived }))}>
-              {archived ? "Restore channel" : "Archive channel"}
-            </DropdownMenuItem>
-          </>
-        )}
+        <ChannelActions {...props} />
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function DeleteChannel({ channel, onDone }: { channel: ChannelView; onDone: (deleted: boolean) => void }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const remove = () => {
+    setPending(true);
+    setError(null);
+    rpc.call("delete_channel", { id: channel.id }).then(
+      () => onDone(true),
+      (cause) => {
+        setError(messageOf(cause));
+        setPending(false);
+      },
+    );
+  };
+  return (
+    <div role="alert" className="mx-3 mb-2 shrink-0 space-y-3 rounded-lg border border-border bg-card px-4 py-3.5 text-sm @3xl:mx-4">
+      <p className="font-medium">Delete {channel.name}?</p>
+      <p className="text-muted-foreground">
+        Its notes, schedules and library entries are deleted, and its open tasks are canceled. This cannot be undone. Its chats are archived in bb, which can later remove their folders, with files and uncommitted code that are only there. To keep everything, archive the channel instead.
+      </p>
+      {error && <Problem>{error}</Problem>}
+      <div className="flex flex-wrap gap-2">
+        <Button variant="destructive" className={TOUCH} disabled={pending} onClick={remove}>{pending ? "Deleting" : "Delete channel"}</Button>
+        <Button variant="outline" className={TOUCH} disabled={pending} onClick={() => onDone(false)}>Cancel</Button>
+      </div>
+    </div>
   );
 }
 
@@ -588,7 +578,7 @@ function TabBar({ tab, waiting, open }: { tab: Tab; waiting: number; open: (tab:
   );
 }
 
-/** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "new", "new/<id of a channel in the same group>", "tasks", "tasks/<channel id>", "tasks/<channel id>/add", "task/<id>", "library", "library/<channel id>", "item/<id>", "search", "import", "chat/<thread id>" for a chat without a page of its own. */
+/** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "<channel id>/group" to name a new group for it, "<channel id>/delete", "new", "new/<id of a channel in the same group>", "tasks", "tasks/<channel id>", "tasks/<channel id>/add", "task/<id>", "library", "library/<channel id>", "item/<id>", "item/<id>/rename", "item/<id>/schedule", "search", "import", "chat/<thread id>" for a chat without a page of its own. */
 function ChannelsPanel({ subPath }: { subPath: string }) {
   const navigate = useBbNavigate();
   const { channels, error, refetch } = useChannels(subPath);
@@ -597,11 +587,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   const [showTasks, setShowTasks] = useState(() => localStorage.getItem(TASKS_OPEN) !== "no");
   const rpc = useRpc<typeof rpcContract>();
   const [menuError, setMenuError] = useState<string | null>(null);
-  const [naming, setNaming] = useState(false);
-  useEffect(() => {
-    setMenuError(null);
-    setNaming(false);
-  }, [subPath]);
+  useEffect(() => setMenuError(null), [subPath]);
   const [id = "", view = "", adding] = subPath.split("/");
   const open = (next: string) => navigate.toPluginPanel(PANEL, { subPath: next });
   // Replace, so the system Back gesture does not reopen the page just closed.
@@ -698,7 +684,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
           {task ? (
             <TaskPage key={task.id} task={task} helpers={(tasks.tasks ?? []).filter((t) => t.parentId === task.id).reverse()} open={open} onBack={() => back(task.parentId ? `task/${task.parentId}` : `tasks/${task.channelId}`)} extra={toggle} beside={showTasks} refetch={tasks.refetch} />
           ) : item ? (
-            <ItemPage key={item.id} item={item} channel={channel} open={open} onBack={() => back(`library/${item.channelId}`)} />
+            <ItemPage key={item.id} item={item} start={adding} channel={channel} open={open} onBack={() => back(`library/${item.channelId}`)} />
           ) : (
             <>
               <header className="flex h-12 shrink-0 items-center gap-2 px-2 @3xl:px-4">
@@ -708,8 +694,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
                     <ChannelMenu
                       channel={channel}
                       groups={groupsOf(channels)}
-                      openSettings={openSettings}
-                      onNewGroup={() => setNaming(true)}
+                      open={open}
                       onError={setMenuError}
                       refetch={refetch}
                     />
@@ -727,13 +712,23 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
                 )}
                 {chatting && toggle}
               </header>
-              {naming && (
+              {chatting && !all && view === "delete" && (
+                <DeleteChannel
+                  key={channel.id}
+                  channel={channel}
+                  onDone={(deleted) => {
+                    back(deleted ? "" : channel.id);
+                    if (deleted) void refetch();
+                  }}
+                />
+              )}
+              {chatting && !all && view === "group" && (
                 <Bar>
                   <NameForm
                     label="New group name"
                     onDone={(group) => {
-                      setNaming(false);
-                      if (group) rpc.call("set_group", { id: channel.id, group }).then(refetch, (cause) => setMenuError(messageOf(cause)));
+                      if (!group) return back(channel.id);
+                      rpc.call("set_group", { id: channel.id, group }).then(() => (back(channel.id), refetch()), (cause) => setMenuError(messageOf(cause)));
                     }}
                   />
                 </Bar>

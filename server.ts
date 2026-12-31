@@ -618,6 +618,25 @@ export default function plugin(bb: BbPluginApi) {
       changed();
       return null;
     },
+
+    async delete_channel({ id }) {
+      const channel = need(id);
+      if (channel.kind === "everything") throw new Error("Everything cannot be deleted.");
+      if (switching.has(id) || updating.has(id)) throw new Error("This chat is being updated. Try again in a moment.");
+      // These come first, so nothing is left running for a channel that is gone. If one fails, the channel stays and can be deleted again.
+      for (const s of store.schedules.list()) if (s.channelId === id) await schedules.remove(s.id);
+      for (const task of store.links.list(id)) if (!task.closed && !task.parentId) await tasks.act(task.id, "cancel");
+      const chats = store.chatsOf(id);
+      const live = await liveThreads(chats);
+      for (const { id: threadId, status } of live.values())
+        if (!["idle", "error"].includes(status)) await bb.sdk.threads.stop({ threadId });
+      store.remove(id);
+      errors.delete(id);
+      changed();
+      for (const threadId of live.keys())
+        await bb.sdk.threads.archive({ threadId }).catch((error) => bb.log.warn(`Could not archive a chat of ${channel.name}: ${message(error)}`));
+      return null;
+    },
   });
 
   bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
