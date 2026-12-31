@@ -116,7 +116,7 @@ export default function plugin(bb: BbPluginApi) {
     // Task chats get no create_task. A task may start a few helpers, and those start nothing.
     if (link && (link.threadId === null || link.threadId === thread.id))
       return {
-        tools: link.parentId ? ["finish_task"] : ["finish_task", "create_subtask", "remember"],
+        tools: link.parentId ? ["finish_task"] : ["finish_task", "update_plan", "create_subtask", "remember"],
         skills: [],
         instructions: [TASK_INSTRUCTIONS, link.parentId ? HELPER_INSTRUCTIONS : LEAD_INSTRUCTIONS, link.worktree && CODE_INSTRUCTIONS, remembered(link.channelId)].filter(Boolean).join("\n"),
       };

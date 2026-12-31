@@ -201,7 +201,10 @@ Choices and findings that differ from PLAN.md.
 - "Projects" is not a new kind of thing. It is every channel with a bb project that is not in a group; a group the user made wins.
 - "Sessions" are open coding tasks. Other bb threads are not listed.
 - The Today tab was removed: every open task is either working or waiting for the user, so it never hid anything. "Later today" moved to All.
-- Not there yet: a task's plan as steps, and suggested tasks. Both need new tools for the agents.
+- A task's agent reports its plan with `update_plan`, always the whole list, so a missed call mends itself with the next one. Small tasks and helpers have none. Handing in ends the current step only: a step the agent never reached stays open rather than claiming it was done.
+- Only task chats get the tool, so `BRIEFING` is not raised. Tasks that were already running may not have it.
+- The preview when resting on a task is the browser's own tooltip, which needs no new dependency. Phones open the task instead.
+- Not there yet: suggested tasks.
 
 ## Live check
 

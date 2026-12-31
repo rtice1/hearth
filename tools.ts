@@ -1,7 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { listAgents } from "./agents";
-import { groupName, memoryText, settingsSchema, type Channel, type ChannelView, type Settings } from "./contract";
+import { groupName, memoryText, settingsSchema, stepSchema, type Channel, type ChannelView, type Settings } from "./contract";
 import type { Store } from "./store";
 import type { createSchedules } from "./schedules";
 import type { createLibrary } from "./library";
@@ -347,6 +347,17 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
     async execute({ summary, decisions, files, left_for_user }, { threadId }) {
       const { key, autoClosed } = await tasks.finish(threadId, summary, decisions ?? [], files ?? [], left_for_user ?? false);
       return `${key} is ${autoClosed ? "done" : "ready for the user to review"}. Repeat the summary as your final message.`;
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "update_plan",
+    description: "Show the user this task's plan and how far it is. Send every step each time, in order, with the one you are working on as now.",
+    presentation: { label: { pending: "Updating the plan", completed: "Updated the plan" } },
+    parameters: z.object({ steps: z.array(stepSchema).min(1).max(12) }),
+    async execute({ steps }, { threadId }) {
+      tasks.plan(threadId, steps);
+      return "The user sees the plan. Go on with the work.";
     },
   });
 

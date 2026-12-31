@@ -3,7 +3,7 @@ import { useBbNavigate, useRealtime, useRealtimeConnectionState, useRpc } from "
 import { Changes } from "./app-code";
 import { Card } from "./app-library";
 import { ScheduleList, timeOf, useSchedules } from "./app-schedules";
-import type { ChannelView, ItemView, rpcContract, TaskDetails, TaskView } from "./contract";
+import type { ChannelView, ItemView, rpcContract, Step, TaskDetails, TaskView } from "./contract";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ListLoadingPlaceholder } from "@/components/ui/list-loading-placeholder";
 import { Icon } from "@/components/ui/icon";
+import { usePointerCoarse } from "@/components/ui/hooks/use-pointer-coarse";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { ChatView } from "./chat-view";
@@ -178,7 +179,10 @@ export function TaskList({ tasks, items, error, channels, channel, selectedId, a
   const sections: [string | null, TaskView[]][] =
     tab === "Resolved" ? [[null, shown]] : [["Waiting for you", shown.filter((t) => t.state !== "working")], ["Working", shown.filter((t) => t.state === "working")]];
   const row = (task: TaskView) => {
-    const note = [all && nameOf(task.channelId), task.error ?? task.summary].filter(Boolean).join(" \u00b7 ");
+    const now = task.state === "working" ? task.steps.find((s) => s.state === "now") : undefined;
+    const doing = now && [now.title, now.note].filter(Boolean).join(": ");
+    const plan = task.steps.map((s) => `${{ done: "\u2713", now: "\u25b8", next: "\u25cb" }[s.state]} ${s.title}`);
+    const note = [all && nameOf(task.channelId), task.error ?? doing ?? task.summary].filter(Boolean).join(" \u00b7 ");
     const made = tab === "All" ? items?.filter((f) => f.taskId === task.id).sort((a, b) => b.updatedAt - a.updatedAt)[0] : undefined;
     return (
       <li key={task.id} className={APPEAR}>
@@ -187,7 +191,7 @@ export function TaskList({ tasks, items, error, channels, channel, selectedId, a
             <span className="flex h-5 items-center self-start">
               <StateIcon state={task.state} />
             </span>
-            <span className="min-w-0 flex-1">
+            <span className="min-w-0 flex-1" title={[task.summary, plan.join("\n")].filter(Boolean).join("\n\n") || undefined}>
               <span className="flex gap-2">
                 <span className="line-clamp-2 min-w-0 flex-1">{task.title}</span>
                 <time dateTime={new Date(task.updatedAt).toISOString()} className="shrink-0 text-xs leading-5 text-muted-foreground">
@@ -329,6 +333,59 @@ function AddTask({ channel, focus }: { channel: ChannelView; focus?: boolean }) 
         )}
       </div>
     </form>
+  );
+}
+
+/** A task's plan: what is done folded away, then what happens now and what comes next. */
+function Steps({ task }: { task: TaskView }) {
+  const coarse = usePointerCoarse();
+  const { steps } = task;
+  if (!steps.length) return null;
+  const done = steps.filter((s) => s.state === "done");
+  const now = steps.find((s) => s.state === "now");
+  const item = (step: Step, i: number) => (
+    <li key={i} className="flex gap-2.5" aria-current={step.state === "now" ? "step" : undefined}>
+      <span className="flex h-5 shrink-0 items-center">
+        {step.state === "done" ? (
+          <Icon name="CircleCheck" aria-hidden="true" className="size-4 text-muted-foreground" />
+        ) : step.state === "now" ? (
+          <StateIcon state={task.state === "done" ? "canceled" : task.state} />
+        ) : (
+          <span aria-hidden="true" className="size-4 rounded-full border-2 border-dotted border-muted-foreground" />
+        )}
+      </span>
+      <span className="min-w-0">
+        <span className={step.state === "now" ? "font-medium" : "text-muted-foreground"}>{step.title}</span>
+        {step.note && step.state !== "next" && <span className="block text-xs text-muted-foreground">{step.note}</span>}
+        <span className="sr-only">{{ done: "Done", now: "Now", next: "Next" }[step.state]}</span>
+      </span>
+    </li>
+  );
+  return (
+    // A phone has little room above the chat, so it starts closed there.
+    <details open={!coarse} className="group/steps mx-3 mb-2 shrink-0 rounded-xl border border-border bg-card text-sm @3xl:mx-4">
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-3 py-2 text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0 flex-1 truncate">
+          <span>{done.length} of {steps.length} steps done</span>
+          {now && <span className="group-open/steps:hidden">{` \u00b7 ${now.title}`}</span>}
+        </span>
+        <Icon name="ChevronDown" className="size-4 shrink-0 group-open/steps:rotate-180 motion-safe:transition-transform" />
+      </summary>
+      <div className="max-h-56 space-y-2.5 overflow-y-auto px-3 pb-3">
+        {done.length > 0 && done.length < steps.length ? (
+          <details className="group/earlier">
+            <summary className="flex cursor-pointer list-none items-center gap-2.5 rounded text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
+              <Icon name="ChevronDown" aria-hidden="true" className="size-4 -rotate-90 group-open/earlier:rotate-0" />
+              {done.length} earlier {done.length === 1 ? "step" : "steps"}
+            </summary>
+            <ol className="space-y-2.5 pt-2.5">{done.map(item)}</ol>
+          </details>
+        ) : (
+          done.length > 0 && <ol className="space-y-2.5">{done.map(item)}</ol>
+        )}
+        {done.length < steps.length && <ol className="space-y-2.5">{steps.filter((s) => s.state !== "done").map(item)}</ol>}
+      </div>
+    </details>
   );
 }
 
@@ -481,6 +538,7 @@ export function TaskPage({ task, tasks, scope, open, onBack, extra, beside, refe
           <Helpers tasks={helpers} open={open} className="max-h-48 overflow-y-auto px-1 pb-1" />
         </details>
       )}
+      {part === "Chat" && <Steps task={task} />}
       {part === "Chat" && <Details task={task} />}
       {part === "Changes" && task.code ? (
         <div className={cn("flex min-h-0 flex-1 flex-col", beside && "@4xl:hidden")}><Changes id={task.id} task={task} /></div>

@@ -453,6 +453,18 @@ test("a task chat can finish its task but never start one", async () => {
   expect(t.tracker.size).toBe(2);
 });
 
+test("a task reports its plan, and handing in ends only the current step", async () => {
+  const t = await setup();
+  await t.create();
+  await t.tool("create_task", job, "thr_1");
+  const steps = [{ title: "List", state: "done" }, { title: "Compare", state: "now", note: "2 of 3" }, { title: "Pick", state: "next" }];
+  await t.tool("update_plan", { steps }, "thr_2");
+  expect(await t.tasks()).toMatchObject([{ steps }]);
+  await expect(t.tool("update_plan", { steps }, "thr_1")).rejects.toThrow("Only a task has a plan");
+  await t.tool("finish_task", { summary: "Night train wins" }, "thr_2");
+  expect((await t.tasks())[0]!.steps.map((s: any) => s.state)).toEqual(["done", "done", "next"]);
+});
+
 test("a task added by hand is handed to the channel's chat, and waits its turn there", async () => {
   const t = await setup();
   await t.create();

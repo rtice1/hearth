@@ -151,6 +151,8 @@ export const MIGRATIONS = [
   `ALTER TABLE task_links ADD COLUMN ship INTEGER NOT NULL DEFAULT 0`,
   // A channel that closes finished simple tasks automatically.
   `ALTER TABLE channels ADD COLUMN close_finished INTEGER NOT NULL DEFAULT 0`,
+  // A task's plan, as a JSON list of steps.
+  `ALTER TABLE task_links ADD COLUMN steps TEXT NOT NULL DEFAULT '[]'`,
 ];
 
 /** Raise this when a tool's own description or inputs change. Other changes to what a chat is told are noticed by themselves. */
@@ -158,7 +160,7 @@ export const BRIEFING = 10;
 
 const LINK_COLUMNS = `id, request_key AS requestKey, channel_id AS channelId, origin_thread_id AS originThreadId,
   parent_id AS parentId, title, instructions, done_when AS doneWhen, task_id AS taskId, task_key AS taskKey, thread_id AS threadId,
-  ready, summary, decisions, files, worktree, autofix, fix_tries AS fixTries, fix_seen AS fixSeen, fix_note AS fixNote, ship, last_error AS lastError, created_at AS createdAt, closed_at IS NOT NULL AS closed`;
+  ready, summary, decisions, files, steps, worktree, autofix, fix_tries AS fixTries, fix_seen AS fixSeen, fix_note AS fixNote, ship, last_error AS lastError, created_at AS createdAt, closed_at IS NOT NULL AS closed`;
 const LINK_FIELDS = {
   requestKey: "request_key",
   originThreadId: "origin_thread_id",
@@ -169,6 +171,7 @@ const LINK_FIELDS = {
   summary: "summary",
   decisions: "decisions",
   files: "files",
+  steps: "steps",
   worktree: "worktree",
   autofix: "autofix",
   fixTries: "fix_tries",
@@ -197,6 +200,8 @@ export type TaskLink = {
   decisions: string;
   /** JSON list of paths. */
   files: string;
+  /** JSON list of steps. */
+  steps: string;
   /** 1 when it works in its own copy of a git project. */
   worktree: number;
   autofix: number;
