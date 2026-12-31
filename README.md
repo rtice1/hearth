@@ -12,6 +12,7 @@ The way of working is inspired by Duet and Raycast Agents. No code was copied fr
 - **Schedules:** repeating tasks, a morning brief, check-ins, quiet hours and a daily limit.
 - **Library and search:** the documents, pages, images and tables that agents make, and one search across everything.
 - **Coding tasks:** in a git project, each task works in its own worktree. Its changes, their review and its pull or merge request show beside the chat. **Ship** has the work reviewed and fixed, opens the request and watches it. You merge.
+- **Proof of done:** the reviewer turns what you asked for into a few checks, and Hearth carries them out: a command, a picture of a page in the running app, or a line of code. Each shows as proven or not, with what showed it.
 - **Code reviews:** a read-only agent explains a change in the order to read it and marks problems on their lines. Paste the link of any GitHub or GitLab request to have it reviewed, and send your own review from there. Or switch on **Automatic reviews** for a repository, and new requests are read before you open them.
 - **Memory:** notes per channel. Notes in Everything reach every channel.
 - **Connectors:** choose which MCP servers each channel may use.
@@ -85,6 +86,7 @@ Hearth also uses parts of bb's plugin API that are marked experimental. There is
 - **Reviews use your agent's account.** A big change is read in up to 4 parts, and each fix is read again. Choose the reviewer in Everything's settings.
 - **Reviewing a link:** its repository must be a project in bb. Its code is read and never run.
 - **Automatic reviews** look for new requests every minute while bb runs, with your `gh` or `glab` sign-in. They use your agent's plan, up to the daily limit you set under Reviews. Being asked as part of a team does not count as being asked.
+- **Checks of "Done when" run commands on this computer,** in the task's own copy of the project, and outside of what the agent itself may do. So you agree to them first, unless the channel already has full access. A page is opened without your sign-ins, only from this computer, and needs Google Chrome or another Chromium browser.
 - **Your own review rules:** put them in `.reviewloop.md` in the repository, on the branch changes merge into.
 - **Claude Code chats:** continuing one sends the end of what was said there to the agent that Everything uses, without tool output. The original is only read.
 - **Connectors are shared.** Adding or removing one affects all of bb. One you add from a channel starts switched off in the others.

@@ -21,7 +21,7 @@ Written 2026-12-31 from the products' own docs, T3 Code's source at `dc645127`, 
 
 ## Parts, in order
 
-### 1. Automatic reviews (this branch)
+### 1. Automatic reviews (done)
 
 Switch on a repository and its new requests are reviewed. See "Automatic reviews" in DECISIONS.md.
 
@@ -29,14 +29,15 @@ Switch on a repository and its new requests are reviewed. See "Automatic reviews
 - **Does not:** Copilot users call re-reviews that repeat rejected findings "effectively unusable". Others complain about noise, reviews after a mere merge of the base branch, and the bill.
 - **Left out:** a confidence score, comments posted by themselves.
 
-### 2. Proof of done
+### 2. Proof of done (this branch)
 
 - The "Done when" of a coding task becomes a short list of checks, each a command, a page to look at, or something to read in the code. It is frozen when work starts, and the user can edit it.
 - Hearth runs the commands and takes the screenshots, and keeps them outside the worktree. A fresh reviewer then sees the list, the change and the proof, not what the agent said about it.
 - Each check is passed, failed, blocked or not proven. Missing proof is never a pass. New commits make old proof stale.
 - It joins Ship's loop: at most 3 rounds, only failed checks go back, then the user is asked.
 - **Why this way:** Cursor lets the agent attach its own recordings, and users report missing and broken ones. In Factory's own example checking took 37% of the time, so small tasks get only the commands.
-- **To try first:** whether bb can capture a page from a plugin without the desktop app in front.
+- **Tried:** bb can only take a picture of a page while its desktop app is open, so Hearth starts Chrome in the background itself.
+- **Left out for now:** clicking through a page, and recordings. A picture of one page is what could be made reliable.
 
 ### 3. Findings that keep their history, and named reviewers
 

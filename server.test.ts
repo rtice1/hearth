@@ -1339,10 +1339,10 @@ const onForge = (pull: PullRequest | null, problems: any = {}) => {
 };
 const by = (id: string, trusted: boolean, body: string) => ({ id, author: id, trusted, body });
 
-async function withCode() {
+async function withCode(patch: Partial<Settings> = {}) {
   for (const each of [reviewer, ...Object.values(forge)]) each.mockReset();
   onForge(null);
-  const t = await withTask({ projectId: "proj_git" });
+  const t = await withTask({ projectId: "proj_git", ...patch });
   t.git.files = CHANGED;
   const [task] = (await t.call("tasks", null)).tasks;
   const told = () => t.send.mock.calls.map(([args]) => args.input[0].text as string);
@@ -1573,9 +1573,9 @@ const reply = (patch: any = {}) => JSON.stringify({ summary: "Adds numbers.", ri
 const wrong = { severity: "bug", title: "Subtracts", detail: "add(1, 1) is 0", file: "a.ts", line: 1 };
 
 /** A coding task whose copy is a real git repository, on branch bb/fix with one commit. */
-async function withRepo() {
+async function withRepo(patch: Partial<Settings> = {}) {
   timing.settleMs = 0;
-  const t = await withCode();
+  const t = await withCode(patch);
   const root = realpathSync(mkdtempSync(join(tmpdir(), "hearth-test-")));
   const path = join(root, "app");
   const git = (...args: string[]) => execFileSync("git", ["-C", path, "-c", "user.name=T", "-c", "user.email=t@t", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -1600,9 +1600,10 @@ async function withRepo() {
       expect({ busy, state: doc?.state, fix: doc?.fix }).toEqual({ busy: false, state, fix: undefined });
       return doc;
     }, 5000);
+  const idle = (threadId: string) => t.harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: threadId }), lastAssistantText: "ok" });
   const close = dispose!;
   dispose = async () => (await close(), rmSync(root, { recursive: true, force: true }));
-  return { ...t, id, root, path, git, commit, review, settled };
+  return { ...t, id, root, path, git, commit, review, settled, idle };
 }
 
 test("a review explains the change, sends only picked findings and checks the fix", async () => {
@@ -1708,6 +1709,71 @@ test("only the commit the user saw is merged", async () => {
   expect(forge.mergePr).not.toHaveBeenCalled();
   await t.call("merge_pull", { id: t.id, method: "squash", head: "newer" });
   expect(forge.mergePr.mock.calls[0]!.slice(1)).toMatchObject([{ headSha: "newer" }, "squash"]);
+});
+
+const SUM = { kind: "command", text: "It adds", run: "grep -q 'a + b' a.ts", url: "" };
+const isDraft = (prompt: string) => prompt.includes("Write the checks");
+/** The reviewer: `draft` answers for checks, anything else is a review. */
+const reviewerWith = (draft: () => object[]) =>
+  reviewer.mockImplementation(async (_cwd: string, prompt: string) => (isDraft(prompt) ? JSON.stringify({ checks: draft() }) : reply()));
+
+test("suggested checks run only once the user agrees, and a failed one goes to the agent", async () => {
+  const t = await withRepo();
+  reviewerWith(() => [SUM]);
+  await t.call("suggest_checks", { id: t.id });
+  await vi.waitFor(async () => expect(await t.call("review", { id: t.id, since: 0 })).toMatchObject({ drafting: false, checks: { approved: false, checks: [{ id: "C1", run: SUM.run }] } }));
+  await t.call("start_review", { id: t.id });
+  expect((await t.settled()).proof).toMatchObject({ state: "done", note: expect.stringContaining("Look at the checks first"), results: [] });
+  // Shipping does not go past checks nobody agreed to.
+  await t.call("ship", { id: t.id, on: true });
+  await vi.waitFor(async () => expect(await t.code()).toMatchObject({ ship: 0, autofix: { note: expect.stringContaining("Look at the checks first") } }), 5000);
+
+  const reviews = reviewer.mock.calls.length;
+  await expect(t.call("save_checks", { id: t.id, checks: [{ ...SUM, kind: "page", url: "http://example.com" }] })).rejects.toThrow("on this computer");
+  await t.call("save_checks", { id: t.id, checks: [SUM] });
+  await vi.waitFor(async () => expect((await t.review()).proof).toMatchObject({ state: "done", results: [{ id: "C1", status: "failed" }] }), 5000);
+  // The code is the same, so it was not reviewed again.
+  expect(reviewer.mock.calls).toHaveLength(reviews);
+
+  t.commit("export const add = (a, b) => a + b;\n");
+  await t.call("fix_findings", { id: t.id, findings: null });
+  expect(t.told().at(-1)).toContain("It adds");
+  await vi.waitFor(async () => expect((await t.review()).proof).toMatchObject({ state: "done", results: [{ status: "passed" }] }), 5000);
+});
+
+test("a channel that proves its tasks checks the work when it is handed in, and a later change brings new checks", async () => {
+  const t = await withRepo({ permissionMode: "full" });
+  const { channelId, threadId, key } = t.task;
+  await t.call("set_prove", { id: channelId, on: true });
+  expect(await t.call("review_settings", { id: channelId })).toMatchObject({ prove: true });
+  let wanted = [SUM];
+  reviewerWith(() => wanted);
+  t.commit("export const add = (a, b) => a + b;\n");
+  // Going quiet is not handing in.
+  await t.idle(threadId);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(await t.review()).toBeNull();
+  await t.tool("finish_task", { summary: "Adds" }, threadId);
+  await t.idle(threadId);
+  // The channel has full access, so nobody has to agree.
+  await vi.waitFor(async () => expect((await t.review())?.proof).toMatchObject({ state: "done", results: [{ status: "passed" }] }), 2000);
+  wanted = [SUM, { kind: "command", text: "It is named sum", run: "grep -q sum a.ts", url: "" }];
+  await t.tool("change_task", { task: key, change: "Name it sum" }, "thr_1");
+  await vi.waitFor(async () => expect(await t.call("review", { id: t.id, since: 0 })).toMatchObject({ drafting: false, checks: { approved: true, asks: ["Name it sum"], checks: [{}, { id: "C2" }] } }), 1500);
+  const draft = reviewer.mock.calls.map(([, prompt]) => prompt as string).filter(isDraft).at(-1)!;
+  expect(draft).toContain("Name it sum");
+  expect(draft).toContain(SUM.text);
+});
+
+test("a restart ends checks that were running, and they can be run again", async () => {
+  const t = await withRepo();
+  reviewerWith(() => []);
+  await t.call("start_review", { id: t.id });
+  await t.settled();
+  await t.call("save_checks", { id: t.id, checks: [{ ...SUM, run: "sleep 1" }] });
+  await vi.waitFor(async () => expect((await t.review()).proof.state).toBe("running"));
+  await t.harness.behavior.runService("resume-reviews").done;
+  expect((await t.review()).proof).toMatchObject({ state: "done", note: expect.stringContaining("bb restarted") });
 });
 
 test("a restart ends a review that was running, and it can be run again", async () => {

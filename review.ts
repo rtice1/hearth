@@ -1,17 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { createCode } from "./code";
-import type { LinkedReview, ReviewView } from "./contract";
+import { checksSchema, type Checks, type LinkedReview, type ReviewView } from "./contract";
 import { message } from "./lib/message";
 import { parseDiff } from "./review/diff";
 import { headRef, isPullLink, loadPr, postReview, repoOf } from "./review/forge";
 import { baseFile, collectDiff, commonGitDir, exec, firstLine, headOf } from "./review/git";
 import * as guide from "./review/guide";
-import type { Finding, ReviewEvent, Review, VerificationRun } from "./review/protocol";
+import { draftPrompt, prove, readDraft, toChecks } from "./review/proof";
+import { plural, type Finding, type Proof, type ReviewEvent, type Review, type VerificationRun } from "./review/protocol";
 import { askReviewer, REVIEWERS, type Reviewer } from "./review/reviewer";
 import type { Store, TaskLink } from "./store";
 import type { createTasks, LiveThreads } from "./tasks";
@@ -19,6 +20,7 @@ import type { createTasks, LiveThreads } from "./tasks";
 const REVIEWER = "reviewer";
 const reviewerSchema = z.object({ providerId: z.string(), model: z.string(), effort: z.string() });
 const checkKey = (channelId: string) => `check:${channelId}`;
+const proveKey = (channelId: string) => `prove:${channelId}`;
 /** Shipping stops after this many rounds of fixes, and leaves the rest to the user. */
 const MAX_ROUNDS = 3;
 /** bb reports a chat idle for a moment between two queued messages. */
@@ -27,23 +29,37 @@ const FINISH =
   "Commit the fixes on this branch. If it has an open pull or merge request, push to it. Never merge. Then call finish_task with what changed.";
 const reopened = (doc: Review) => doc.findings.map((f) => (f.status === "fixing" ? { ...f, status: "open" as const } : f));
 const RESTARTED = "bb restarted meanwhile.";
-const failedCheck = (doc: Review) => doc.verification?.round === doc.round && ["failed", "error"].includes(doc.verification.status) && doc.verification.error !== RESTARTED;
+const failedCheck = (doc: Review) =>
+  (doc.verification?.round === doc.round && ["failed", "error"].includes(doc.verification.status) && doc.verification.error !== RESTARTED) || !!doc.proof?.results.some((r) => r.status === "failed");
+const UNAPPROVED = "Look at the checks first. They run once you agree to them.";
+/** Why a proof is not complete, or null. */
+function unproven({ note, results }: Proof): string | null {
+  const open = results.filter((r) => r.status !== "passed").length;
+  return note ?? (open ? `${plural(open, "check")} could not be proven. Change the checks, or prove them yourself and take them out.` : null);
+}
 
 /** `folder` holds the change. Without a `link` it was opened by its address and belongs to no task. */
 type Subject = { id: string; folder: string; base: string | undefined; link: TaskLink | null; url: string | undefined };
 
 export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<typeof createTasks>, code: ReturnType<typeof createCode>, liveThreads: LiveThreads) {
-  const changed = () => bb.realtime.publish("changed", null);
+  let disposed = false;
+  /** Work can end after a reload, when there is nobody left to tell. */
+  const changed = () => void (disposed || bb.realtime.publish("changed", null));
   /** Reviews being started or read. */
   const busy = new Set<string>();
   const progress = new Map<string, string>();
   const submitting = new Set<string>();
-  let disposed = false;
+
+  /** Checks being written, by task. */
+  const drafting = new Map<string, Promise<void>>();
+  /** Tasks that called finish_task and whose chat has not gone quiet since. */
+  const handedIn = new Set<string>();
+  const shotsOf = (id: string) => join(dirname(store.file), "proof", id);
 
   const docOf = (id: string) => store.reviews.get(id)?.doc ?? null;
   /** Changes the review as it is saved now, since much can happen during a slow call. */
   function update(id: string, change: (doc: Review) => Review): Review | null {
-    const doc = docOf(id);
+    const doc = disposed ? null : docOf(id);
     if (!doc) return null;
     const next = change(doc);
     if (next !== doc) {
@@ -159,12 +175,100 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
     changed();
   }
 
+  const checksOf = (link: Pick<TaskLink, "checks">): Checks | null => checksSchema.nullable().catch(null).parse(JSON.parse(link.checks ?? "null"));
+  const saveChecks = (id: string, checks: Checks) => {
+    store.links.set(id, { checks: JSON.stringify(checks) });
+    changed();
+  };
+  const proving = async (channelId: string) => (await bb.storage.kv.get(proveKey(channelId))) === true;
+  const undrafted = (saved: Checks | null) => !saved || (!saved.approved && !saved.error && !saved.checks.length);
+
+  /** Has the reviewer write a task's checks from what was asked for. It sees the project, not the task's work. */
+  function draft(id: string): Promise<void> {
+    const now = drafting.get(id);
+    if (now) return now;
+    const write = async () => {
+      for (;;) {
+        const link = code.need(id);
+        const channel = store.get(link.channelId)!;
+        const saved = checksOf(link);
+        const asks = saved?.asks ?? [];
+        const next: Checks = { approved: false, error: null, asks, checks: saved?.checks ?? [] };
+        try {
+          const { sources } = await bb.sdk.projects.get({ projectId: channel.projectId });
+          const folder = sources.flatMap((s) => ("path" in s && s.path && existsSync(s.path) ? [s.path] : []))[0] ?? (await subjectOf(id)).folder;
+          next.checks = readDraft(await askReviewer(folder, draftPrompt({ ...link, asks, agreed: saved?.checks ?? [] }, await checkOf(link.channelId)), await reviewerFor({ link })));
+          // Its agent may already run anything it likes, so these commands add no new risk.
+          next.approved = channel.permissionMode === "full";
+        } catch (error) {
+          next.error = message(error);
+        }
+        const latest = store.links.get(id);
+        if (!latest) return;
+        // The user asked for something else meanwhile.
+        if (JSON.stringify(checksOf(latest)?.asks ?? []) !== JSON.stringify(asks)) continue;
+        return saveChecks(id, next);
+      }
+    };
+    const work = write().finally(() => {
+      drafting.delete(id);
+      changed();
+    });
+    drafting.set(id, work);
+    changed();
+    return work;
+  }
+
+  /** Carries out a task's checks for the review that is saved now. */
+  async function proveWork(id: string, folder: string, startedAt: number) {
+    const set = (change: (proof: Proof) => Proof | undefined) => update(id, (doc) => (doc.proof?.startedAt === startedAt ? { ...doc, proof: change(doc.proof) } : doc));
+    const end = (note?: string) => set((proof) => ({ ...proof, state: "done", finishedAt: Date.now(), ...(note ? { note } : {}) }));
+    try {
+      const link = code.need(id);
+      if (drafting.has(id) || undrafted(checksOf(link)) || checksOf(link)?.error) await draft(id);
+      const saved = checksOf(code.need(id))!;
+      if (saved.error) return end(`No checks could be suggested. ${saved.error}`);
+      if (!saved.approved) return end(UNAPPROVED);
+      if (!saved.checks.length) return set(() => undefined);
+      const reviewer = await reviewerFor({ link });
+      const order = saved.checks.map((c) => c.id);
+      await prove({ folder, shots: shotsOf(id), checks: saved.checks, doc: docOf(id)! }, (cwd, prompt) => askReviewer(cwd, prompt, reviewer), (found) => {
+        // The reloaded plugin runs them again.
+        if (disposed) throw new Error(RESTARTED);
+        set((proof) => ({ ...proof, results: [...proof.results, ...found].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)) }));
+      });
+      end();
+    } catch (error) {
+      end(message(error));
+    }
+  }
+
+  /** Runs the checks again without another review, unless the code changed since the last one. */
+  async function runChecks(id: string) {
+    const link = code.need(id);
+    if (await working(link)) throw new Error("The agent is still working. Check its work when it is ready.");
+    const { folder } = await subjectOf(id);
+    const old = docOf(id);
+    if (!old || old.state !== "ready" || old.dirty || old.headSha !== (await headOf(folder))) {
+      if (await run(id, 0, !!old)) return;
+    }
+    if (busy.has(id) || docOf(id)?.fix || docOf(id)?.proof?.state === "running") throw new Error("Wait for the review to finish first.");
+    busy.add(id);
+    const startedAt = Date.now();
+    update(id, (doc) => ({ ...doc, proof: { state: "running", startedAt, results: [] } }));
+    void proveWork(id, folder, startedAt).finally(() => {
+      busy.delete(id);
+      changed();
+    });
+  }
+
   /**
    * Starts a review and returns once the diff is there. False when there was nothing new to read.
    * `fixRound` is above 0 when it checks an agent's fix. `again` reads only what changed since the last review.
    */
   async function run(id: string, fixRound = 0, again = false): Promise<boolean> {
     if (busy.has(id)) throw new Error("A review is already running.");
+    if (docOf(id)?.proof?.state === "running") throw new Error("Wait for the checks to finish first.");
     if (!fixRound && docOf(id)?.fix) throw new Error("The agent is fixing findings. They are checked again when it is done.");
     busy.add(id);
     let work: Awaited<ReturnType<typeof begin>>;
@@ -212,6 +316,8 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
     const { hunks } = parsed;
     // Someone else's code is never run. A task's code was written here.
     const command = link ? await checkOf(link.channelId) : "";
+    const agreed = link && checksOf(link);
+    const proves = !!link && (drafting.has(id) || !!agreed?.checks.length || !!agreed?.error || (undrafted(agreed) && (await proving(link.channelId))));
 
     // Read after the slow calls. Nothing below waits until it is saved.
     const previous = docOf(id);
@@ -252,6 +358,7 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
       findings: files.length ? (carried?.findings ?? []) : [],
       coverage: guide.coverageOf({ files, hunks }, lastHunks, guide.MAX_REVIEW_CALLS),
       ...(command && files.length ? { verification: { round, command, status: "running" as const, startedAt: now } } : {}),
+      ...(proves && files.length ? { proof: { state: "running" as const, startedAt: now, results: [] } } : {}),
       nextFinding: carried?.nextFinding ?? 1,
       // Hunks are numbered anew each time, so a question about one becomes one about the change.
       ...(carried?.answers ? { answers: carried.answers.map(({ hunkId: _, ...answer }) => answer) } : {}),
@@ -259,7 +366,8 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
     // Threads that could not be read must not look resolved.
     const started = found?.threads ? guide.mergeThreads(fresh, found.threads) : fresh;
     store.reviews.save(id, started);
-    const check = started.verification ? verify(id, subject.folder, started.verification) : Promise.resolve();
+    // One after the other, because both may build the same project.
+    const check = (started.verification ? verify(id, subject.folder, started.verification) : Promise.resolve()).then(() => (started.proof ? proveWork(id, subject.folder, now) : undefined));
     const read = async () => {
       if (!files.length) return;
       try {
@@ -326,6 +434,7 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
     const doc = docOf(id);
     if (!doc || doc.state !== "ready" || busy.has(id)) throw new Error("Review the changes first.");
     if (doc.fix) throw new Error("The agent is already fixing findings.");
+    if (doc.proof?.state === "running") throw new Error("Wait for the checks to finish first.");
     const targets = guide.fixTargets(doc, ids);
     if (!targets.length && !(ids === undefined && failedCheck(doc))) throw new Error("There is nothing to fix.");
     const chosen = targets.map((f) => f.id);
@@ -345,19 +454,21 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
   /** A task's chat went quiet: check its fix, or go on shipping it. */
   function quiet(threadId: string) {
     const link = store.links.byThread(threadId);
-    if (!link || (!link.ship && !docOf(link.id)?.fix)) return;
+    if (!link || (!link.ship && !docOf(link.id)?.fix && !handedIn.has(link.id))) return;
     setTimeout(() => void settle(link.id).catch((error) => bb.log.warn(`${link.taskKey}: ${message(error)}`)), timing.settleMs);
   }
   async function settle(id: string) {
     const link = store.links.get(id);
     if (disposed || !link || busy.has(id) || (await working(link))) return;
+    const handed = handedIn.delete(id);
     const fixing = docOf(id)?.fix;
     if (fixing)
       await run(id, fixing.round).catch((error) => {
         if (store.links.get(id)?.ship) stopShipping(id, `Stopped: ${message(error)}`);
         throw error;
       });
-    else await advance(id, 0);
+    else if (link.ship) await advance(id, 0);
+    else if (handed && (await proving(link.channelId))) await run(id, 0, !!docOf(id));
   }
 
   const stopShipping = (id: string, note: string) => {
@@ -384,14 +495,16 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
       const doc = docOf(id);
       if (link.ship === 1) {
         // It goes on by itself when the fix or the check is done.
-        if (doc?.fix || doc?.verification?.status === "running") return;
+        if (doc?.fix || doc?.verification?.status === "running" || doc?.proof?.state === "running") return;
         if (doc?.state === "error" && doc.startedAt >= shipped(id)) return stopShipping(id, `Stopped: the review failed. ${doc.error}`);
-        if (!doc || doc.startedAt < shipped(id) || doc.headSha !== head || doc.verification?.error === RESTARTED) return void (await run(id));
+        if (!doc || doc.startedAt < shipped(id) || doc.headSha !== head || doc.verification?.error === RESTARTED || doc.proof?.note === RESTARTED) return void (await run(id));
         const open = guide.fixTargets(doc).length;
         if (open || failedCheck(doc)) {
           if (fixRound >= MAX_ROUNDS) return stopShipping(id, `Stopped after ${MAX_ROUNDS} rounds. ${open ? `${open} ${open === 1 ? "finding is" : "findings are"} still open.` : "The check still fails."}`);
           return await fix(id, undefined, fixRound + 1);
         }
+        const missing = doc.proof && unproven(doc.proof);
+        if (missing) return stopShipping(id, `Stopped: ${missing}`);
       }
       const pull = await code.pullOf(place, true);
       if (stopped()) return;
@@ -514,6 +627,7 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
           ...now,
           ...(now.state === "reviewing" ? { state: "error" as const, error: `${RESTARTED} Review again.`, findings: reopened(now) } : {}),
           ...(now.verification?.status === "running" ? { verification: { ...now.verification, status: "error" as const, error: RESTARTED } } : {}),
+          ...(now.proof?.state === "running" ? { proof: { ...now.proof, state: "done" as const, note: RESTARTED } } : {}),
           ...(now.answers ? { answers: now.answers.map((a) => (a.answer || a.error ? a : { ...a, error: RESTARTED })) } : {}),
         }));
         if (doc?.fix) await settle(id).catch((error) => bb.log.warn(`Could not check the fix of ${id}: ${message(error)}`));
@@ -521,7 +635,10 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
       for (const { id } of store.links.shipping()) await advance(id, 0);
     },
   });
-  bb.onDispose(() => void (disposed = true));
+  bb.onDispose(() => {
+    disposed = true;
+    exec.stopAll();
+  });
 
   return {
     run: (id: string) => run(id),
@@ -537,7 +654,7 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
     },
     async occupied(id: string) {
       const link = store.links.get(id);
-      return !link || link.ship > 0 || busy.has(id) || !!docOf(id)?.fix || (await working(link));
+      return !link || link.ship > 0 || busy.has(id) || !!docOf(id)?.fix || docOf(id)?.proof?.state === "running" || (await working(link));
     },
     /** bb stopped while it was read. */
     interrupted: (url: string) => store.reviews.byUrl(url)?.doc?.error?.startsWith(RESTARTED) ?? false,
@@ -546,6 +663,48 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
       const id = task ?? store.reviews.byUrl(url)?.id;
       return id ? { id, started: await run(id, 0, true) } : { id: await openLink(url), started: true };
     },
+    /** A coding task started: its checks are written before its work is there to be seen. */
+    async started(threadId: string) {
+      const link = store.links.byThread(threadId);
+      if (link?.worktree && !link.parentId && (await proving(link.channelId))) await draft(link.id);
+    },
+    /** The user asked an existing task for a change, so its checks may no longer fit. */
+    async asked(id: string, change: string) {
+      const link = store.links.get(id);
+      const saved = link && checksOf(link);
+      if (!link?.worktree || (!saved && !drafting.has(id) && !(await proving(link.channelId)))) return;
+      saveChecks(id, { approved: false, error: null, checks: saved?.checks ?? [], asks: [...(saved?.asks ?? []), change].slice(-20) });
+      await draft(id);
+    },
+    handedIn(threadId: string) {
+      const link = store.links.byThread(threadId);
+      if (link?.worktree && !link.parentId) handedIn.add(link.id);
+    },
+    async suggestChecks(id: string) {
+      const link = code.need(id);
+      // Say it now rather than in the result.
+      await reviewerFor({ link });
+      if (!drafting.has(id)) saveChecks(id, { approved: false, error: null, asks: checksOf(link)?.asks ?? [], checks: [] });
+      void draft(id).catch((error) => bb.log.warn(`Checks of ${id}: ${message(error)}`));
+    },
+    async saveChecks(id: string, wanted: unknown[]) {
+      const link = code.need(id);
+      if (drafting.has(id)) throw new Error("The checks are still being written.");
+      if (busy.has(id) || docOf(id)?.proof?.state === "running") throw new Error("Wait for the checks to finish first.");
+      const checks = toChecks(wanted);
+      if (checks.length !== wanted.length) throw new Error("Each check needs a sentence. A command needs what to run, and a page the command that starts it and an address on this computer, such as http://localhost:5173.");
+      saveChecks(id, { approved: true, error: null, asks: checksOf(link)?.asks ?? [], checks });
+      // With nothing to check there yet, they run with the first review.
+      if (checks.length && docOf(id) && !docOf(id)!.fix && !(await working(link))) await runChecks(id);
+      else if (!checks.length) update(id, (doc) => ({ ...doc, proof: undefined }));
+    },
+    runChecks,
+    async picture(id: string, check: string) {
+      code.need(id);
+      return `data:image/png;base64,${(await readFile(join(shotsOf(id), `${check}.png`))).toString("base64")}`;
+    },
+    /** Removes the pictures of tasks that are gone. */
+    dropPictures: (ids: string[]) => Promise.all(ids.map((id) => rm(shotsOf(id), { recursive: true, force: true }))),
     openLink,
     removeLinked,
     fix,
@@ -566,6 +725,8 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
         busy: busy.has(id),
         progress: progress.get(id) ?? null,
         url: saved?.url ?? null,
+        checks: saved?.url ? null : checksOf(store.links.get(id) ?? { checks: null }),
+        drafting: drafting.has(id),
       };
     },
     linked: (): LinkedReview[] =>
@@ -581,7 +742,8 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
         fresh: doc?.state === "ready" && !busy.has(id) && (doc.finishedAt ?? 0) > seenAt,
         updatedAt,
       })),
-    settings: async (channelId: string) => ({ reviewer: await setting(), check: await checkOf(channelId) }),
+    settings: async (channelId: string) => ({ reviewer: await setting(), check: await checkOf(channelId), prove: await proving(channelId) }),
+    setProve: (channelId: string, on: boolean) => bb.storage.kv.set(proveKey(channelId), on),
     async setReviewer(choice: { providerId: string; model: string } | null) {
       if (!choice) return bb.storage.kv.delete(REVIEWER);
       if (!REVIEWERS.includes(choice.providerId)) throw new Error("Only Claude and Pi can review.");

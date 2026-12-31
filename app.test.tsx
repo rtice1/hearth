@@ -31,6 +31,8 @@ const reviewDoc = {
   groups: [{ title: "The sum", explanation: "Look here", hunks: ["h1"] }], findings: [finding("Big", "bug"), finding("Small", "info")], nextFinding: 3,
 };
 let coding = false;
+/** What the review of a task says about its checks. */
+let proving: { checks?: unknown; proof?: unknown } = {};
 /** How often the task list was asked for. */
 let loaded = 0;
 let helping = false;
@@ -72,9 +74,12 @@ const render = (subPath: string, save?: (input: any) => unknown, component = app
         branch: "bb/fix", base: "main", problem: null, ship: 0, autofix: { on: false, tries: 0, max: 3, note: null }, pull,
         files: [{ path: "a.ts", previousPath: null, kind: "modified", additions: 2, deletions: 1, patch: null }],
       }),
-      review: ({ since }: { since: number }) => ({ updatedAt: 5, doc: since === 5 ? null : reviewDoc, busy: false, progress: null, url: null }),
+      review: ({ since }: { since: number }) => ({ updatedAt: 5, doc: since === 5 ? null : { ...reviewDoc, ...(proving.proof ? { proof: proving.proof } : {}) }, busy: false, progress: null, url: null, checks: proving.checks ?? null, drafting: false }),
       refresh_review: () => null,
-      review_settings: () => ({ reviewer: null, check: "npm test" }),
+      review_settings: () => ({ reviewer: null, check: "npm test", prove: false }),
+      suggest_checks: (input: unknown) => (actions.push(input), null),
+      save_checks: (input: unknown) => (actions.push(input), null),
+      check_picture: () => "data:image/png;base64,AAAA",
       linked_reviews: () => ({ reviews: [{ id: "v1", url: pull.url, title: "Fix add", repo: "github.com/me/app", ref: "#7", author: "ann", state: "ready", open: 2, fresh: true, updatedAt: 1 }] }),
       auto_reviews: () => ({ repos: [{ repo: "github.com/me/app", on: false, error: null }], perDay: 20, skipped: [{ url: "https://github.com/me/app/pull/9", title: "Bump lib", repo: "github.com/me/app", ref: "#9", author: "bot", why: "Opened by a bot" }] }),
       set_auto_review: (input: unknown) => (actions.push(input), null),
@@ -385,6 +390,38 @@ test("a coding task shows its pull request, and only ticked findings are fixed",
     localStorage.removeItem("channels:tasks-open");
     coding = false;
   }
+});
+
+test("checks run once the user agrees to them, and show what proved them", async () => {
+  coding = true;
+  const checks = [
+    { id: "C1", kind: "command", text: "It adds", run: "npm test", url: "" },
+    { id: "C2", kind: "page", text: "The sum shows", run: "npm start", url: "http://localhost:3000" },
+  ];
+  proving = { checks: { approved: false, error: null, asks: [], checks } };
+  const page = render("review/k4");
+  fireEvent.change(await page.findByLabelText("Command of check 1"), { target: { value: "npm run sum" } });
+  fireEvent.click(page.getByRole("button", { name: "Remove check 2" }));
+  fireEvent.click(page.getByRole("button", { name: "Agree and run" }));
+  await waitFor(() => expect(actions.at(-1)).toEqual({ id: "k4", checks: [{ kind: "command", text: "It adds", run: "npm run sum", url: "" }] }));
+  page.lifecycle.unmount();
+
+  proving = {
+    checks: { approved: true, error: null, asks: [], checks },
+    proof: { state: "done", startedAt: 1, results: [{ ...checks[0], status: "failed", reason: "It ended with exit code 1.", output: "2 is not 3" }, { ...checks[1], status: "passed", reason: "It says 3.", shot: true }] },
+  };
+  const done = render("review/k4");
+  await done.findByText("1 of 2 checks proven");
+  expect(done.getByText("2 is not 3")).toBeTruthy();
+  const picture = done.getByText("Picture of the page").closest("details")!;
+  picture.open = true;
+  fireEvent(picture, new Event("toggle"));
+  await done.findByAltText("The page at http://localhost:3000");
+  fireEvent.click(done.getByRole("button", { name: "Have it fixed" }));
+  await waitFor(() => expect(actions.at(-1)).toEqual({ id: "k4", findings: null }));
+  done.lifecycle.unmount();
+  proving = {};
+  coding = false;
 });
 
 test("a pasted link opens a guided review, where lines take comments and only a press sends", async () => {

@@ -6,6 +6,9 @@ What changed for people who use Hearth. The format follows [Keep a Changelog](ht
 
 ### Added
 
+- Proof of done: a coding task's Changes has a new part, **Done when**. The reviewer turns what you asked for into a few checks: a command, a picture of a page in the running app, or something to read in the code. Hearth carries them out and shows for each whether it is proven, with the output, the picture or the line. What could not be checked never counts as proven. You can change the checks, and the agent that does the work cannot.
+- A channel's Settings has a new switch, **Prove that tasks are done**, off at first. Each new coding task then gets checks, and its work is reviewed and checked when the agent hands it in. You agree to the checks before they run, unless the channel has full access.
+- **Ship** sends failed checks back to the agent, and stops when a check could not be proven.
 - Automatic reviews: switch on a GitHub or GitLab repository under **Reviews**, and its new requests are reviewed when they are opened, leave draft or ask for your review, and again after new commits. Requests that were already open are left alone, and so are drafts, bots and forks, each with the reason and a **Review now** button. A daily limit, 20 at first, keeps the cost in check. Nothing is sent before you send it.
 - A review you have not seen yet is marked **New**, and the sidebar counts them.
 

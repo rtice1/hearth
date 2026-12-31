@@ -6,6 +6,7 @@ import { Icon } from "@/components/ui/icon";
 import { ListLoadingPlaceholder } from "@/components/ui/list-loading-placeholder";
 import { cn } from "@/lib/utils";
 import { AskForm, CARD, Findings, FOLD, Guide, PageHeader, PILL, RemoveReview, SendReview, useAction, useReview, Verdict, type ReviewContext, type Run } from "./app-review";
+import { ProofCard } from "./app-proof";
 import { PANEL } from "./commands";
 import type { CodeView, rpcContract, TaskView } from "./contract";
 import { prNoun, prRef } from "./review/guide";
@@ -178,7 +179,7 @@ export function Changes({ id, task }: { id: string; task?: TaskView }) {
     if (!(await navigate.experimental_openTerminal?.({ terminalId: opened }))) navigate.toThread(task!.threadId!);
   };
   const { doc } = review;
-  const busy = review.busy || doc?.state === "reviewing" || !!doc?.fix;
+  const busy = review.busy || doc?.state === "reviewing" || !!doc?.fix || doc?.proof?.state === "running";
   const files = code?.files ?? [];
   const context: ReviewContext | null = doc && {
     id, doc, run, box, setBox,
@@ -203,6 +204,7 @@ export function Changes({ id, task }: { id: string; task?: TaskView }) {
           ) : (
             doc?.pr && <section className={cn(CARD, "p-3")}><PullTitle pull={doc.pr} /></section>
           )}
+          {task && <ProofCard id={id} review={review} run={run} disabled={pending} working={!!working} />}
           <section>
             <SectionLabel>Review</SectionLabel>
             <div className={cn(CARD, "space-y-4 p-3")}>

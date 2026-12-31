@@ -96,6 +96,8 @@ function terminalPath(): Promise<string> {
   return loginPath;
 }
 
+const started = new Set<() => void>();
+
 /** Replaceable so tests can stand in for the reviewer agent. */
 export const exec = {
   run: async (cmd: string, args: string[], options: RunOptions = {}): Promise<RunResult> =>
@@ -103,6 +105,28 @@ export const exec = {
       ...options,
       env: { ...process.env, ...options.env, PATH: await terminalPath() },
     }),
+  /** Starts something that keeps running, such as a server. `stop` also ends what it started. */
+  start: async (cmd: string, args: string[], cwd: string) => {
+    const child = spawn(cmd, args, { cwd, env: { ...process.env, PATH: await terminalPath() }, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+    let output = "";
+    let ended = false;
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => (output = (output + chunk).slice(-8000)));
+    child.on("error", (error) => ((ended = true), (output += error.message)));
+    child.on("exit", () => (ended = true));
+    const stop = () => {
+      started.delete(stop);
+      try {
+        // The group outlives a shell that already ended.
+        if (child.pid) process.kill(process.platform === "win32" ? child.pid : -child.pid, "SIGKILL");
+      } catch {
+        // It was gone already.
+      }
+    };
+    started.add(stop);
+    return { output: () => output.trim(), ended: () => ended, stop };
+  },
+  /** Nothing that was started may outlive the plugin. */
+  stopAll: () => started.forEach((stop) => stop()),
 };
 
 export const firstLine = (s: string): string => s.trim().split("\n")[0] ?? "";
