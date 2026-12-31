@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useBbNavigate, useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
 import { Changes } from "./app-code";
+import { Card } from "./app-library";
 import { ScheduleList, timeOf, useSchedules } from "./app-schedules";
-import type { ChannelView, rpcContract, TaskDetails, TaskView } from "./contract";
+import type { ChannelView, ItemView, rpcContract, TaskDetails, TaskView } from "./contract";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -18,7 +19,7 @@ import { ChatView } from "./chat-view";
 import { APPEAR, Bar, ChannelIcon, IconButton, messageOf, Problem, RightClick, Row, SectionLabel, Spinner, Tabs, TOUCH } from "./ui";
 
 // In the order they are listed: what needs the user comes first.
-const STATES: Record<TaskView["state"], string> = {
+export const STATES: Record<TaskView["state"], string> = {
   "needs-input": "Needs input",
   review: "Ready for review",
   failed: "Failed",
@@ -29,7 +30,12 @@ const STATES: Record<TaskView["state"], string> = {
 };
 const ORDER = Object.keys(STATES) as TaskView["state"][];
 const WAITING: TaskView["state"][] = ["needs-input", "review", "failed", "stopped"];
-const isClosed = (task: TaskView) => task.state === "done" || task.state === "canceled";
+export const isClosed = (task: TaskView) => task.state === "done" || task.state === "canceled";
+
+const byState = (a: TaskView, b: TaskView) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || b.updatedAt - a.updatedAt;
+/** One channel's open tasks, or everyone's for null, in the order they are listed. */
+const openTasks = (tasks: TaskView[], channelId: string | null) =>
+  tasks.filter((t) => !t.parentId && !isClosed(t) && (!channelId || t.channelId === channelId)).sort(byState);
 
 type Load = Promise<{ tasks: TaskView[] }>;
 const loads = new Map<string | null, Load>();
@@ -47,7 +53,7 @@ export function useTasks(subPath: string) {
   const rpc = useRpc<typeof rpcContract>();
   const [tasks, setTasks] = useState<TaskView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const also = subPath.startsWith("task/") ? subPath.slice(5) : null;
+  const also = /(?:^|\/)task\/([^/]+)/.exec(subPath)?.[1] ?? null;
   const refetch = useCallback(async () => {
     try {
       setTasks((await loadTasks(also, () => rpc.call("tasks", also ? { also } : null))).tasks);
@@ -82,7 +88,7 @@ const ICON: Partial<Record<TaskView["state"], string>> = {
   canceled: "CircleX",
 };
 
-function StateIcon({ state }: { state: TaskView["state"] }) {
+export function StateIcon({ state }: { state: TaskView["state"] }) {
   if (state === "working") return <Spinner label={STATES.working} />;
   if (RING[state]) return <span aria-hidden="true" className={cn("size-4 shrink-0 rounded-full", RING[state])} />;
   return <Icon name={ICON[state]!} aria-hidden="true" className={cn("size-4 shrink-0", TONE[state] ?? "text-muted-foreground")} />;
@@ -95,10 +101,9 @@ export function ago(time: number) {
   return minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
 }
 
-const TABS = ["Today", "All", "Scheduled", "Resolved"] as const;
+const TABS = ["All", "Scheduled", "Resolved"] as const;
 const EMPTY = {
-  Today: ["Nothing for today", "Add a task below, or ask for one in the chat."],
-  All: ["Nothing in progress", "Add a task below, or ask for one in the chat."],
+  All: ["Nothing in progress", "Add a task above, or ask for one in the chat."],
   Resolved: ["Nothing finished yet", "Finished tasks appear here."],
 };
 
@@ -135,19 +140,24 @@ function Helpers({ tasks, selectedId, open, className }: { tasks: TaskView[]; se
 }
 
 /** One channel's tasks, or everyone's when `channel` is Everything. */
-export function TaskList({ tasks, error, channels, channel, selectedId, adding, header, open }: {
+export function TaskList({ tasks, items, error, channels, channel, selectedId, adding, header, open }: {
   tasks: TaskView[] | null;
+  /** Library files, to preview what a task made. */
+  items: ItemView[] | null;
   error: string | null;
   channels: ChannelView[];
   channel: ChannelView;
   selectedId?: string;
   /** Start with the cursor in the Add a task box. */
   adding?: boolean;
-  /** Extra classes for the row of tabs, which is the panel's header beside a chat. */
+  /** Height of the title row, which only the panel beside a chat has. */
   header?: string;
   open: (subPath: string) => void;
 }) {
-  const [tab, setTab] = useState<(typeof TABS)[number]>("Today");
+  const [tab, setTab] = useState<(typeof TABS)[number]>("All");
+  /** Null while the search box is closed. */
+  const [query, setQuery] = useState<string | null>(null);
+  const words = (query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
   const planned = useSchedules();
   const rpc = useRpc<typeof rpcContract>();
   const [failure, setFailure] = useState<string | null>(null);
@@ -158,22 +168,71 @@ export function TaskList({ tasks, error, channels, channel, selectedId, adding, 
   };
   const all = channel.kind === "everything";
   const nameOf = (id: string) => channels.find((c) => c.id === id)?.name;
-  const midnight = new Date().setHours(0, 0, 0, 0);
   const helpersOf = (id: string) => (tasks ?? []).filter((t) => t.parentId === id).reverse();
-  const shown = (tasks ?? [])
-    .filter((t) => !t.parentId)
-    .filter((t) => (all || t.channelId === channel.id) && isClosed(t) === (tab === "Resolved"))
-    // Older work that needs nothing and is not running can wait under All.
-    .filter((t) => tab !== "Today" || t.state === "working" || WAITING.includes(t.state) || t.updatedAt >= midnight)
-    .sort((a, b) => (tab !== "Resolved" ? ORDER.indexOf(a.state) - ORDER.indexOf(b.state) : 0) || b.updatedAt - a.updatedAt);
+  const mine = (tasks ?? []).filter((t) => !t.parentId && isClosed(t) && (all || t.channelId === channel.id)).sort((a, b) => b.updatedAt - a.updatedAt);
+  const shown = (tab === "Resolved" ? mine : openTasks(tasks ?? [], all ? null : channel.id))
+    .filter((t) => words.every((word) => `${t.key} ${t.title} ${t.summary ?? ""} ${all ? nameOf(t.channelId) : ""}`.toLowerCase().includes(word)));
   const later = planned.proactive?.paused
     ? []
     : (planned.schedules ?? []).filter((s) => (all || s.channelId === channel.id) && s.nextRunAt && s.nextRunAt < new Date().setHours(24, 0, 0, 0));
+  const sections: [string | null, TaskView[]][] =
+    tab === "Resolved" ? [[null, shown]] : [["Waiting for you", shown.filter((t) => t.state !== "working")], ["Working", shown.filter((t) => t.state === "working")]];
+  const row = (task: TaskView) => {
+    const note = [all && nameOf(task.channelId), task.error ?? task.summary].filter(Boolean).join(" \u00b7 ");
+    const made = tab === "All" ? items?.filter((f) => f.taskId === task.id).sort((a, b) => b.updatedAt - a.updatedAt)[0] : undefined;
+    return (
+      <li key={task.id} className={APPEAR}>
+        <RightClick menu={(!isClosed(task) || task.threadId) && <TaskActions task={task} act={act} />}>
+          <Row active={task.id === selectedId} onClick={() => open(`task/${task.id}`)}>
+            <span className="flex h-5 items-center self-start">
+              <StateIcon state={task.state} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex gap-2">
+                <span className="line-clamp-2 min-w-0 flex-1">{task.title}</span>
+                <time dateTime={new Date(task.updatedAt).toISOString()} className="shrink-0 text-xs leading-5 text-muted-foreground">
+                  {ago(task.updatedAt)}
+                </time>
+              </span>
+              <span className="block truncate text-xs text-muted-foreground">
+                <span className={TONE[task.state]}>{STATES[task.state]}</span>
+                {note && ` \u00b7 ${note}`}
+              </span>
+            </span>
+          </Row>
+        </RightClick>
+        <Helpers tasks={helpersOf(task.id)} selectedId={selectedId} open={open} className="ml-4 border-l border-border-seam pl-2" />
+        {made && (
+          <div className="mb-2 ml-4 w-52 border-l border-border-seam pl-4 pt-1">
+            <Card item={made} onClick={() => open(`item/${made.id}`)} />
+          </div>
+        )}
+      </li>
+    );
+  };
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
-      <div className={cn("flex shrink-0 items-center gap-1 px-3", header ?? "pt-3")}>
+      {header && <h2 className={cn("flex shrink-0 items-center px-5 text-sm font-medium", header)}>Tasks</h2>}
+      <div className={cn("flex shrink-0 items-center gap-1 px-3", !header && "pt-3")}>
         <Tabs label="Tasks" tabs={TABS} value={tab} onChange={setTab} />
+        <span className="flex-1" />
+        {tab !== "Scheduled" && <IconButton icon="Search" label="Search tasks" aria-pressed={query !== null} onClick={() => setQuery(query === null ? "" : null)} />}
       </div>
+      {query !== null && tab !== "Scheduled" && (
+        <div className="px-3 pt-2">
+          <Input
+            type="search"
+            aria-label="Search these tasks"
+            placeholder="Search these tasks"
+            autoFocus
+            className={cn("h-9 rounded-full bg-card px-4", TOUCH)}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && setQuery(null)}
+          />
+        </div>
+      )}
+      {!channel.archived && tab === "All" && <AddTask channel={channel} focus={adding} />}
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
         {tab === "Scheduled" ? (
           <ScheduleList channels={channels} channel={channel} state={planned} />
@@ -181,43 +240,28 @@ export function TaskList({ tasks, error, channels, channel, selectedId, adding, 
           <>
             {(error ?? failure) && <Problem>{error ?? failure}</Problem>}
             {!tasks && !error && <ListLoadingPlaceholder label="Loading tasks" />}
-            {tasks && !error && shown.length === 0 && !(tab === "Today" && later.length) && (
+            {tasks && !error && shown.length === 0 && words.length > 0 && <p role="status" className="py-12 text-center text-sm text-muted-foreground">No task matches.</p>}
+            {tasks && !error && shown.length === 0 && !words.length && !(tab === "All" && later.length) && (
               <div className="mx-auto flex max-w-64 flex-col items-center gap-1 py-12 text-center text-sm">
                 <ChannelIcon channel={{ icon: tab === "Resolved" ? "CircleCheck" : "ListTodo", color: channel.color }} className="mb-3 size-14" />
                 <p className="font-medium">{EMPTY[tab][0]}</p>
                 <p className="text-muted-foreground">{EMPTY[tab][1]}</p>
               </div>
             )}
-            <ul className="space-y-1">
-              {shown.map((task) => {
-                const note = [all && nameOf(task.channelId), task.error ?? task.summary].filter(Boolean).join(" \u00b7 ");
-                return (
-                  <li key={task.id} className={APPEAR}>
-                    <RightClick menu={(!isClosed(task) || task.threadId) && <TaskActions task={task} act={act} />}>
-                      <Row active={task.id === selectedId} onClick={() => open(`task/${task.id}`)}>
-                        <span className="flex h-5 items-center self-start">
-                          <StateIcon state={task.state} />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="flex gap-2">
-                            <span className="line-clamp-2 min-w-0 flex-1">{task.title}</span>
-                            <time dateTime={new Date(task.updatedAt).toISOString()} className="shrink-0 text-xs leading-5 text-muted-foreground">
-                              {ago(task.updatedAt)}
-                            </time>
-                          </span>
-                          <span className="block truncate text-xs text-muted-foreground">
-                            <span className={TONE[task.state]}>{STATES[task.state]}</span>
-                            {note && ` \u00b7 ${note}`}
-                          </span>
-                        </span>
-                      </Row>
-                    </RightClick>
-                    <Helpers tasks={helpersOf(task.id)} selectedId={selectedId} open={open} className="ml-4 border-l border-border-seam pl-2" />
-                  </li>
-                );
-              })}
-            </ul>
-            {tab === "Today" && later.length > 0 && (
+            {sections.filter(([, found]) => found.length).map(([name, found]) =>
+              name ? (
+                <details key={name} open className="group/section pb-2">
+                  <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
+                    {`${name} \u00b7 ${found.length}`}
+                    <Icon name="ChevronDown" aria-hidden="true" className="size-3.5 -rotate-90 group-open/section:rotate-0 motion-safe:transition-transform" />
+                  </summary>
+                  <ul className="space-y-1">{found.map(row)}</ul>
+                </details>
+              ) : (
+                <ul key="all" className="space-y-1">{found.map(row)}</ul>
+              ),
+            )}
+            {tab === "All" && !words.length && later.length > 0 && (
               <div className="pt-4">
                 <SectionLabel>Later today</SectionLabel>
                 <ul>
@@ -236,7 +280,6 @@ export function TaskList({ tasks, error, channels, channel, selectedId, adding, 
           </>
         )}
       </div>
-      {!channel.archived && tab !== "Scheduled" && <AddTask channel={channel} focus={adding} />}
     </div>
   );
 }
@@ -261,7 +304,7 @@ function AddTask({ channel, focus }: { channel: ChannelView; focus?: boolean }) 
   };
   return (
     <form
-      className="space-y-2 p-3 pt-0"
+      className="shrink-0 space-y-2 p-3 pb-0"
       onSubmit={(event) => {
         event.preventDefault();
         if (text.trim() && !pending) void add();
@@ -273,7 +316,7 @@ function AddTask({ channel, focus }: { channel: ChannelView; focus?: boolean }) 
           aria-label="Add a task"
           data-channels-add-task=""
           autoFocus={focus}
-          placeholder="Add a task"
+          placeholder={`Add a task and ${channel.providerId === "pi" ? "Pi" : "Claude"} starts on it`}
           className={cn("h-11 rounded-full bg-card pl-4 pr-12", TOUCH)}
           value={text}
           maxLength={20000}
@@ -340,8 +383,8 @@ function Details({ task }: { task: TaskView }) {
   );
 }
 
-/** `beside` means its changes are already shown next to the chat on a wide screen. */
-export function TaskPage({ task, helpers, open, onBack, extra, beside, refetch }: { task: TaskView; helpers: TaskView[]; open: (subPath: string) => void; onBack: () => void; extra: ReactNode; beside: boolean; refetch: () => void }) {
+/** `beside` means its changes are already shown next to the chat on a wide screen. `scope` is the channel whose open tasks the arrows go through, or null for all. */
+export function TaskPage({ task, tasks, scope, open, onBack, extra, beside, refetch }: { task: TaskView; tasks: TaskView[]; scope: string | null; open: (subPath: string) => void; onBack: () => void; extra: ReactNode; beside: boolean; refetch: () => void }) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const [part, setPart] = useState<"Chat" | "Changes">("Chat");
@@ -359,20 +402,25 @@ export function TaskPage({ task, helpers, open, onBack, extra, beside, refetch }
       refetch();
     }
   };
+  const helpers = tasks.filter((t) => t.parentId === task.id).reverse();
+  const queue = openTasks(tasks, scope);
+  const at = queue.findIndex((t) => t.id === task.id);
+  const step = (by: number) => queue[at + by] && open(`task/${queue[at + by]!.id}`);
   const settled = !["working", "needs-input"].includes(task.state);
   const failed = task.state === "failed" || !!task.error;
   const problem = error ?? task.error;
   return (
     <>
-      <header className="flex min-h-14 shrink-0 items-center gap-2 px-2 @3xl:px-4">
+      <header className="flex h-12 shrink-0 items-center gap-1 px-2 @3xl:px-4">
         <IconButton icon="ChevronLeft" label="Back" onClick={onBack} />
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate text-sm font-medium">{task.title}</h2>
-          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span className={cn("shrink-0", TONE[task.state])}>{STATES[task.state]}</span>
-            <span className="truncate">{task.key}</span>
-          </p>
-        </div>
+        <span className="flex-1" />
+        {at >= 0 && queue.length > 1 && (
+          <>
+            <span className="text-xs tabular-nums text-muted-foreground" aria-label={`Task ${at + 1} of ${queue.length}`}>{at + 1}/{queue.length}</span>
+            <IconButton icon="ChevronUp" label="Previous task" disabled={at === 0} onClick={() => step(-1)} />
+            <IconButton icon="ChevronDown" label="Next task" disabled={at === queue.length - 1} onClick={() => step(1)} />
+          </>
+        )}
         {!isClosed(task) && settled && task.threadId && (
           <Button
             size="sm"
@@ -399,6 +447,14 @@ export function TaskPage({ task, helpers, open, onBack, extra, beside, refetch }
         {task.code && <IconButton icon="Maximize2" label="Open changes on their own page" onClick={() => open(`review/${task.id}`)} />}
         {extra}
       </header>
+      <div className="mx-3 mb-2 shrink-0 space-y-1.5 rounded-2xl border border-[color-mix(in_oklab,var(--channel)_22%,transparent)] bg-[color-mix(in_oklab,var(--channel)_12%,var(--card))] px-4 py-3 @3xl:mx-4">
+        <h2 className="line-clamp-2 text-base font-medium">{task.title}</h2>
+        {task.summary && <p className="line-clamp-2 whitespace-pre-line text-sm text-muted-foreground @3xl:line-clamp-4" title={task.summary}>{task.summary}</p>}
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span className={cn("shrink-0", TONE[task.state])}>{STATES[task.state]}</span>
+          <span className="truncate">{[`Updated ${ago(task.updatedAt).replace(/\d.$/, "$& ago")}`, task.key].filter(Boolean).join(" \u00b7 ")}</span>
+        </p>
+      </div>
       {(problem || (failed && !isClosed(task))) && (
         <Bar>
           <div className="min-w-0 flex-1">{problem ? <Problem>{problem}</Problem> : "This task stopped with an error."}</div>

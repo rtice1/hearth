@@ -13,8 +13,8 @@ import { Icon } from "@/components/ui/icon";
 import { ListLoadingPlaceholder } from "@/components/ui/list-loading-placeholder";
 import { cn } from "@/lib/utils";
 import { usePointerCoarse } from "@/components/ui/hooks/use-pointer-coarse";
-import { useTasks } from "./app-tasks";
-import type { ChannelView, rpcContract } from "./contract";
+import { isClosed, STATES, StateIcon, useTasks } from "./app-tasks";
+import { PERSONAL_PROJECT, type ChannelView, type rpcContract } from "./contract";
 import { APPEAR, ChannelIcon, Count, IconButton, messageOf, NameForm, Problem, RightClick, Row, Spinner } from "./ui";
 
 export const PANEL = "channels";
@@ -63,9 +63,16 @@ function Status({ channel, selected }: { channel: ChannelView; selected: boolean
   );
 }
 
-/** Channels in the order they are listed. */
-export const inOrder = (channels: ChannelView[]) =>
-  [null, ...groupsOf(channels)].flatMap((group) => channels.filter((c) => !c.archived && c.group === group));
+/** A channel that works in a project of its own. One in a group is listed there instead. */
+const isProject = (c: ChannelView) => !c.group && c.projectId !== PERSONAL_PROJECT;
+
+/** Channels in the order they are listed: Everything and loose ones, groups, then projects. */
+export const inOrder = (channels: ChannelView[]) => {
+  const live = channels.filter((c) => !c.archived);
+  return [...live.filter((c) => !c.group && !isProject(c)), ...groupsOf(live).flatMap((group) => live.filter((c) => c.group === group)), ...live.filter(isProject)];
+};
+/** Coding tasks shown before "Show all". */
+const SESSIONS = 5;
 
 const COLLAPSED = "channels:collapsed";
 export const groupsOf = (channels: ChannelView[]) => [...new Set(channels.filter((c) => !c.archived).flatMap((c) => c.group ?? []))];
@@ -163,11 +170,10 @@ function GroupHeader({ name, open, badge, onToggle, onAdd, refetch }: {
           type="button"
           aria-expanded={open}
           onClick={onToggle}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:pointer-coarse:min-h-11"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-left text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:pointer-coarse:min-h-11"
         >
-          <Icon name="Folder" className="size-6 shrink-0 p-1 text-muted-foreground" />
-          <span className="truncate font-medium">{name}</span>
-          <Icon name="ChevronDown" className={cn("size-4 shrink-0 text-muted-foreground motion-safe:transition-transform", !open && "-rotate-90")} />
+          <span className="truncate font-semibold">{name}</span>
+          <Icon name="ChevronDown" className={cn("size-3.5 shrink-0 motion-safe:transition-transform", !open && "-rotate-90")} />
           <span className="flex-1" />
           {!open && badge}
         </button>
@@ -186,12 +192,20 @@ function GroupHeader({ name, open, badge, onToggle, onAdd, refetch }: {
   );
 }
 
+const Heading = ({ children, action }: { children: ReactNode; action?: ReactNode }) => (
+  <div className="flex min-h-7 items-center pr-1">
+    <h3 className="min-w-0 flex-1 truncate px-2 text-xs font-semibold text-muted-foreground">{children}</h3>
+    {action}
+  </div>
+);
+
 /** Takes the place of bb's thread list while the Hearth page is open. On phones bb shows it as a drawer. */
 export function ChannelsSidebar({ subPath }: { subPath: string }) {
   const navigate = useBbNavigate();
   const { channels, error, refetch } = useChannels(subPath);
   const [collapsed, setCollapsed] = useState<string[]>(() => JSON.parse(localStorage.getItem(COLLAPSED) ?? "[]"));
-  const { waiting } = useTasks(subPath);
+  const { tasks, waiting } = useTasks(subPath);
+  const [allSessions, setAllSessions] = useState(false);
   const rpc = useRpc<typeof rpcContract>();
   const coarse = usePointerCoarse();
   const [dragged, setDragged] = useState<string | null>(null);
@@ -249,12 +263,14 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
     setTarget(null);
   };
   const lands = (group: string | null, before: string | null) => dragged && target?.group === group && target.before === before;
-  const LINE = "absolute left-7.5 right-0 h-0.5 rounded-full bg-primary";
+  /** Loose channels and projects share one order, so only the list the dragged one belongs to shows the line. */
+  const fits = (c: ChannelView) => !!c.group || isProject(c) === live.some((d) => d.id === dragged && d.projectId !== PERSONAL_PROJECT);
+  const LINE = "absolute inset-x-0 h-0.5 rounded-full bg-primary";
   const branch = (items: ChannelView[]) =>
     items.map((c, i) => (
       <li
         key={c.id}
-        className={cn("relative pl-7.5", APPEAR, dragged === c.id && "opacity-40")}
+        className={cn("relative", APPEAR, dragged === c.id && "opacity-40")}
         draggable={!coarse}
         onDragStart={(event) => {
           event.dataTransfer.effectAllowed = "move";
@@ -268,13 +284,17 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
           return { group: c.group, before: event.clientY < box.top + box.height / 2 ? c.id : (items[i + 1]?.id ?? null) };
         })}
       >
-        {lands(c.group, c.id) && <span aria-hidden="true" className={cn(LINE, "-top-0.75")} />}
-        <span aria-hidden="true" className="absolute left-4.5 top-0 h-1/2 w-2.5 rounded-bl-lg border-b border-l border-border" />
+        {lands(c.group, c.id) && fits(c) && <span aria-hidden="true" className={cn(LINE, "-top-0.75")} />}
         {row(c)}
-        {i === items.length - 1 && lands(c.group, null) && <span aria-hidden="true" className={cn(LINE, "-bottom-0.75")} />}
+        {i === items.length - 1 && lands(c.group, null) && fits(c) && <span aria-hidden="true" className={cn(LINE, "-bottom-0.75")} />}
       </li>
     ));
   const loose = live.filter((c) => !c.group);
+  const projects = loose.filter(isProject);
+  const plain = loose.filter((c) => !isProject(c));
+  const sessions = (tasks ?? []).filter((t) => t.code && !t.parentId && !isClosed(t)).sort((a, b) => b.updatedAt - a.updatedAt);
+  // The open one stays in view.
+  const shownSessions = sessions.filter((t, i) => allSessions || i < SESSIONS || (id === "task" && t.id === view));
   const toggle = (group: string) => {
     const next = collapsed.includes(group) ? collapsed.filter((g) => g !== group) : [...collapsed, group];
     localStorage.setItem(COLLAPSED, JSON.stringify(next));
@@ -287,8 +307,34 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
         // Dropping here takes a channel out of its group.
         <div key={c.id} {...drop(() => ({ group: null, before: loose[0]?.id ?? null }))}>{row(c)}</div>
       ))}
-      <ul className="space-y-1">
-        {branch(loose)}
+      <Row active={selectedId === "tasks" || (id === "task" && !sessions.some((t) => t.id === view))} onClick={() => open("tasks")}>
+        <Icon name="ListTodo" className="size-6 shrink-0 p-1 text-muted-foreground" />
+        <span className="flex-1">Tasks</span>
+        {count(waiting)}
+      </Row>
+      <Row active={selectedId === "reviews" || selectedId === "review"} onClick={() => open("reviews")}>
+        <Icon name="GitPullRequest" className="size-6 shrink-0 p-1 text-muted-foreground" />
+        <span className="flex-1">Reviews</span>
+      </Row>
+      <Row active={selectedId === "library" || selectedId === "item"} onClick={() => open("library")}>
+        <Icon name="Folder" className="size-6 shrink-0 p-1 text-muted-foreground" />
+        <span className="flex-1">Library</span>
+      </Row>
+      <Row active={selectedId === "search"} onClick={() => open("search")}>
+        <Icon name="Search" className="size-6 shrink-0 p-1 text-muted-foreground" />
+        <span className="flex-1">Search</span>
+      </Row>
+      <div className="pt-3">
+        <Heading action={<IconButton icon="Plus" label="New channel" onClick={() => open(NEW)} />}>Channels</Heading>
+        <ul className="space-y-1">{branch(plain)}</ul>
+        {!live.length && (
+          <Row active={selectedId === NEW} onClick={() => open(NEW)}>
+            <Icon name="Plus" className="size-6 shrink-0 p-1 text-muted-foreground" />
+            <span className="md:text-muted-foreground">Create your first channel</span>
+          </Row>
+        )}
+      </div>
+      <ul>
         {groupsOf(live).map((group) => {
           const members = live.filter((c) => c.group === group);
           const shown = !collapsed.includes(group);
@@ -296,7 +342,7 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
           const hidden = shown ? [] : members.filter((c) => c.id !== selectedId);
           const news = hidden.find(isBlocked) ?? hidden.find((c) => c.status === "unread");
           return (
-            <li key={group} className="pt-2">
+            <li key={group} className="pt-3">
               <div className={cn("rounded-lg", lands(group, null) && "ring-1 ring-primary")} {...drop(() => ({ group, before: null }))}>
                 <GroupHeader
                   name={group}
@@ -312,41 +358,47 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
                   refetch={refetch}
                 />
               </div>
-              <ul className="space-y-1 pt-1">{branch(members.filter((c) => !hidden.includes(c)))}</ul>
+              <ul className="space-y-1">{branch(members.filter((c) => !hidden.includes(c)))}</ul>
             </li>
           );
         })}
-        <li className="pl-7.5">
-          <Row active={selectedId === NEW} onClick={() => open(NEW)}>
-            <Icon name="Plus" className="size-6 shrink-0 p-1 text-muted-foreground" />
-            <span className="md:text-muted-foreground">New channel</span>
-          </Row>
-        </li>
       </ul>
-      <Row active={selectedId === "tasks" && (!view || view === "everything")} onClick={() => open("tasks")}>
-        <Icon name="ListTodo" className="size-6 shrink-0 p-1 text-muted-foreground" />
-        <span className="flex-1">All tasks</span>
-        {count(waiting)}
-      </Row>
-      <Row active={selectedId === "reviews" || selectedId === "review"} onClick={() => open("reviews")}>
-        <Icon name="GitPullRequest" className="size-6 shrink-0 p-1 text-muted-foreground" />
-        <span className="flex-1">Reviews</span>
-      </Row>
-      <Row active={selectedId === "library" || selectedId === "item"} onClick={() => open("library")}>
-        <Icon name="Folder" className="size-6 shrink-0 p-1 text-muted-foreground" />
-        <span className="flex-1">Library</span>
-      </Row>
-      <Row active={selectedId === "search"} onClick={() => open("search")}>
-        <Icon name="Search" className="size-6 shrink-0 p-1 text-muted-foreground" />
-        <span className="flex-1">Search</span>
-      </Row>
+      {projects.length > 0 && (
+        <div className="pt-3">
+          <Heading>Projects</Heading>
+          <ul className="space-y-1">{branch(projects)}</ul>
+        </div>
+      )}
+      {sessions.length > 0 && (
+        <div className="pt-3">
+          <Heading>Sessions</Heading>
+          <ul className="space-y-1">
+            {shownSessions.map((task) => (
+              <li key={task.id} className={APPEAR}>
+                <Row active={id === "task" && view === task.id} onClick={() => open(`task/${task.id}`)}>
+                  <span className="flex size-6 shrink-0 items-center justify-center"><StateIcon state={task.state} /></span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{task.title}</span>
+                    {task.state !== "working" && <span className="block truncate text-xs text-muted-foreground">{STATES[task.state]}</span>}
+                  </span>
+                </Row>
+              </li>
+            ))}
+          </ul>
+          {sessions.length > SESSIONS && (
+            <Row onClick={() => setAllSessions(!allSessions)}>
+              <span className="pl-8 text-muted-foreground">{allSessions ? "Show fewer" : `Show all ${sessions.length}`}</span>
+            </Row>
+          )}
+        </div>
+      )}
       {archived.length > 0 && (
         <details>
           <summary className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-state-hover max-md:pointer-coarse:min-h-11">
             <Icon name="Archive" className="size-6 shrink-0 p-1 text-muted-foreground" />
             Archived ({archived.length})
           </summary>
-          <ul className="space-y-1 pl-7.5">
+          <ul className="space-y-1">
             {archived.map((c) => (
               <li key={c.id}>{row(c)}</li>
             ))}

@@ -167,7 +167,7 @@ function ItemActions({ item, show, open, run, onRemoved }: {
   );
 }
 
-function Card({ item, channel, onClick }: { item: ItemView; channel?: ChannelView; onClick: () => void }) {
+export function Card({ item, channel, onClick }: { item: ItemView; channel?: ChannelView; onClick: () => void }) {
   return (
     <button
       type="button"

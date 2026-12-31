@@ -194,6 +194,15 @@ Choices and findings that differ from PLAN.md.
 - The guide draws the diff itself, because bb's diff takes no clicks on lines. Its colors are simple, line by line. The Files tab still uses bb's diff.
 - Nothing is written on GitHub or GitLab before the user presses a button that says so.
 
+## Layout closer to Duet
+
+- Tim wants Duet's layout and way of working, but the Raycast look stays: the light, glass, icon tiles and plain replies.
+- A task has two addresses. `<channel>/task/<id>` shows it beside that channel's chat, and `task/<id>` beside the task list. A narrow page shows only the task. A coding task at `task/<id>` keeps its changes beside its chat, so the list is left out.
+- "Projects" is not a new kind of thing. It is every channel with a bb project that is not in a group; a group the user made wins.
+- "Sessions" are open coding tasks. Other bb threads are not listed.
+- The Today tab was removed: every open task is either working or waiting for the user, so it never hid anything. "Later today" moved to All.
+- Not there yet: a task's plan as steps, and suggested tasks. Both need new tools for the agents.
+
 ## Live check
 
 - `scripts/live-check.mjs` runs one task from Everything to its result in a channel, updates the channel's chat, and passes a change to the finished task, with Claude and Pi. It starts or reuses the throwaway bb at `http://127.0.0.1:41886` (`~/.bb-hearth-dev`), installs the Tasks plugin and Hearth from this repository, and refuses any other bb. Lost task results and archived task chats only showed up in a real bb, so run it before each bb upgrade.

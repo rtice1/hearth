@@ -1,4 +1,4 @@
-import { Children, useEffect, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { Children, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import {
   definePluginApp,
   useBbNavigate,
@@ -633,6 +633,8 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   const [menuError, setMenuError] = useState<string | null>(null);
   useEffect(() => setMenuError(null), [subPath]);
   const [id = "", view = "", adding] = subPath.split("/");
+  /** The channel of the task list that was open last. */
+  const listed = useRef<string | null>(null);
   const open = (next: string) => navigate.toPluginPanel(PANEL, { subPath: next });
   // Replace, so the system Back gesture does not reopen the page just closed.
   const back = (to: string) => navigate.toPluginPanel(PANEL, { subPath: to, replace: true });
@@ -656,7 +658,10 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
     event.preventDefault();
     event.stopPropagation();
     const known = channels?.find((c) => c.threadId === threadId)?.id ?? tasks.tasks?.find((t) => t.threadId === threadId)?.id;
-    open(!known ? `chat/${threadId}` : channels?.some((c) => c.id === known) ? known : `task/${known}`);
+    if (!known) open(`chat/${threadId}`);
+    else if (channels?.some((c) => c.id === known)) open(known);
+    // From a channel's chat, the task opens beside it.
+    else open(channels?.some((c) => c.id === (id || "everything")) ? `${id || "everything"}/task/${known}` : `task/${known}`);
   };
   const everything = channels?.find((c) => c.kind === "everything");
   // For keyboard commands, which run outside React.
@@ -693,24 +698,32 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   const chatting = !settings && !task && !onTasks && !onLibrary && !item && !importing && !reading && !reviewing && !onReviews;
   const all = channel.kind === "everything";
   const newGroup = creating ? channels.find((c) => c.id === view)?.group : undefined;
-  const title = task ? task.title : reviewing ? "Review" : onReviews ? "Reviews" : item ? item.title : onLibrary ? (all ? "Library" : `${channel.name} library`) : reading ? (chat?.title ?? "Chat") : importing ? "Continue a Claude Code chat" : creating ? (newGroup ? `New channel in ${newGroup}` : "New channel") : onTasks ? (all ? "All tasks" : `${channel.name} tasks`) : channel.name;
+  const title = task ? task.title : reviewing ? "Review" : onReviews ? "Reviews" : item ? item.title : onLibrary ? (all ? "Library" : `${channel.name} library`) : reading ? (chat?.title ?? "Chat") : importing ? "Continue a Claude Code chat" : creating ? (newGroup ? `New channel in ${newGroup}` : "New channel") : onTasks ? (all ? "Tasks" : `${channel.name} tasks`) : channel.name;
   const waiting = tasks.waiting.filter((t) => all || t.channelId === channel.id).length;
   const working =
     channel.status === "working" ||
     channel.status === "switching" ||
     !!tasks.tasks?.some((t) => t.state === "working" && (all || t.channelId === channel.id));
+  /** A task opened from a channel's chat, shown beside it. */
+  const side = chatting && view === "task" ? tasks.tasks?.find((t) => t.id === adding) : undefined;
+  const openBeside = (next: string) => open(next.startsWith("task/") ? `${channel.id}/${next}` : next);
+  // A task's own address does not say which list it was opened from.
+  if (onTasks) listed.current = channel.id;
+  const listChannel = task ? (channels.find((c) => c.id === listed.current) ?? channel) : channel;
+  const listing = onTasks || (!!task && !task.code);
   const openSettings = () => open(`${channel.id}/settings`);
   const list = (header?: string) => (
     <TaskList
-      key={channel.id}
+      key={listChannel.id}
       tasks={tasks.tasks}
+      items={library.items}
       error={tasks.error}
       channels={channels}
-      channel={channel}
+      channel={listChannel}
       selectedId={task?.id}
       adding={onTasks && adding === "add"}
       header={header}
-      open={open}
+      open={chatting ? openBeside : open}
     />
   );
   const toggle = (
@@ -727,10 +740,26 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   return (
     <div className="@container h-full min-h-0" onClickCapture={stay} style={{ "--channel": channel.color } as CSSProperties}>
       <div className="flex h-full min-h-0">
-        <section aria-label={title} className="group/page relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
+        {listing && (
+          // Stays while its tasks are opened one after another. A narrow page has room for one of the two.
+          <section aria-label="Task list" className={cn("group/page min-h-0 w-full flex-col border-border-seam @4xl:flex @4xl:w-96 @4xl:shrink-0 @4xl:border-r", task ? "hidden" : "flex")}>
+            <header className="flex h-12 shrink-0 items-center gap-2 px-3 @3xl:px-4">
+              <h2 className="flex min-w-0 items-center gap-2 text-sm font-medium">
+                {listChannel.kind !== "everything" && <ChannelIcon channel={listChannel} />}
+                <span className="truncate">{listChannel.kind === "everything" ? "Tasks" : `${listChannel.name} tasks`}</span>
+              </h2>
+            </header>
+            {(menuError ?? error) && <Bar><Problem>{menuError ?? error}</Problem></Bar>}
+            {list()}
+            {onTasks && <TabBar tab="tasks" waiting={waiting} open={(tab) => back(tab === "chat" ? channel.id : `${tab}/${channel.id}`)} />}
+          </section>
+        )}
+        <section aria-label={title} className={cn("group/page relative isolate min-h-0 min-w-0 flex-1 flex-col", onTasks || side ? "hidden @4xl:flex" : "flex")}>
           {!settings && <Beam active={working} />}
           {task ? (
-            <TaskPage key={task.id} task={task} helpers={(tasks.tasks ?? []).filter((t) => t.parentId === task.id).reverse()} open={open} onBack={() => back(task.parentId ? `task/${task.parentId}` : `tasks/${task.channelId}`)} extra={toggle} beside={showTasks} refetch={tasks.refetch} />
+            <TaskPage key={task.id} task={task} tasks={tasks.tasks ?? []} scope={listChannel.kind === "everything" ? null : listChannel.id} open={open} onBack={() => back(task.parentId ? `task/${task.parentId}` : `tasks/${listChannel.id}`)} extra={task.code && toggle} beside={showTasks} refetch={tasks.refetch} />
+          ) : onTasks ? (
+            <p className="m-auto p-4 text-sm text-muted-foreground">Choose a task to see it here.</p>
           ) : reviewing ? (
             <ReviewPage key={view} id={view} task={reviewed} open={open} onBack={() => back(reviewed ? `task/${reviewed.id}` : "reviews")} />
           ) : item ? (
@@ -750,7 +779,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
                     />
                   ) : (
                     <>
-                      {!creating && !importing && !onReviews && !((onTasks || onLibrary) && all) && <ChannelIcon channel={channel} className="ml-1" />}
+                      {!creating && !importing && !onReviews && !(onLibrary && all) && <ChannelIcon channel={channel} className="ml-1" />}
                       <span className="truncate">{title}</span>
                     </>
                   )}
@@ -760,7 +789,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
                     Continue a Claude Code chat
                   </Button>
                 )}
-                {chatting && toggle}
+                {chatting && !side && toggle}
               </header>
               {chatting && !all && view === "delete" && (
                 <DeleteChannel
@@ -787,8 +816,6 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
               {(menuError ?? error) && <Bar><Problem>{menuError ?? error}</Problem></Bar>}
               {onReviews ? (
                 <ReviewsPage open={open} />
-              ) : onTasks ? (
-                list()
               ) : onLibrary ? (
                 <LibraryPage key={channel.id} library={library} channels={channels} channel={channel} focus={id === "search"} open={open} />
               ) : reading ? (
@@ -809,7 +836,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
               )}
               {!settings && !importing && !reading && !onReviews && (
                 <TabBar
-                  tab={onTasks ? "tasks" : onLibrary ? "library" : "chat"}
+                  tab={onLibrary ? "library" : "chat"}
                   waiting={waiting}
                   open={(tab) => back(tab === "chat" ? channel.id : `${tab}/${channel.id}`)}
                 />
@@ -817,9 +844,13 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
             </>
           )}
         </section>
-        {(chatting || task) && showTasks && (
+        {side ? (
+          <aside aria-label="Task" style={{ "--channel": channels.find((c) => c.id === side.channelId)?.color } as CSSProperties} className="group/page flex w-full min-w-0 flex-col border-border-seam @4xl:w-[42%] @4xl:max-w-xl @4xl:shrink-0 @4xl:border-l">
+            <TaskPage key={side.id} task={side} tasks={tasks.tasks ?? []} scope={all ? null : channel.id} open={openBeside} onBack={() => back(side.parentId ? `${channel.id}/task/${side.parentId}` : channel.id)} extra={null} beside={false} refetch={tasks.refetch} />
+          </aside>
+        ) : (chatting || task?.code) && showTasks && (
           <aside aria-label={task?.code ? "Changes" : "Tasks"} className={cn("hidden shrink-0 flex-col border-l border-border-seam @4xl:flex", task?.code ? "w-[46%] max-w-2xl" : "w-80")}>
-            {task?.code ? <Changes key={task.id} id={task.id} task={task} /> : list(task ? "h-14" : "h-12")}
+            {task?.code ? <Changes key={task.id} id={task.id} task={task} /> : list("h-12")}
           </aside>
         )}
       </div>
