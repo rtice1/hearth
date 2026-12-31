@@ -16,6 +16,8 @@ export const settingsSchema = z.object({
   permissionMode: z.enum(["accept-edits", "auto", "full"]),
   projectId: z.string().min(1),
   machineId: z.string().min(1).nullable(),
+  /** Close simple tasks when they finish instead of waiting for review. Coding tasks and tasks with something left for the user still wait. */
+  closeFinished: z.boolean(),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 export const groupName = z.string().trim().min(1).max(60);

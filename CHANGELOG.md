@@ -6,6 +6,7 @@ What changed for people who use Hearth. The format follows [Keep a Changelog](ht
 
 ### Added
 
+- A channel's Settings has a new switch, **Close finished tasks automatically**, off by default. Finished simple tasks then go to Done. Coding tasks, and tasks where the agent says something is left for the user, still wait for review.
 - Everything and a channel's chat can pass a change or more instructions to an existing task by its key, such as AB-12. The change goes to the task's own chat, and a finished or in-review task is reopened for it.
 
 ## [0.2.0] - 2026-12-30

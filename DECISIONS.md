@@ -171,6 +171,14 @@ Choices and findings that differ from PLAN.md.
 - The tool says what happened (queued, waiting or reopened) and where the result will arrive, so the channel's reply to the user is true. Everything's instructions now use `change_task` for changes instead of only sending the user to the channel.
 - `BRIEFING` stays 9: the new tool in the tools list and the new instructions change each chat's fingerprint, so chats update themselves.
 
+## Closing finished tasks automatically
+
+- A channel's **Close finished tasks automatically** setting is off by default. Review stays the checkpoint for everyone until they choose otherwise for a channel. Turning it on sends finished simple tasks straight to Done; turning it off brings review back for tasks that finish afterwards, because the setting is read when a task finishes, not when it starts.
+- Coding tasks always wait for review, because there are changes to read and maybe a pull request to look at. Hearth already knows a task has code from its own git worktree (`worktree` in `task_links`, shown as `code` in the task view). Helpers still always go to Done, since their result goes to the task they help and not to the user.
+- The agent marks work left for the user with `left_for_user: true` on `finish_task`, such as steps the user has to run or a choice they have to make. Those tasks wait for review even in a channel that closes simple tasks automatically. `finish_task` tells the agent when the task closed itself instead of waiting for review.
+- Automatic closing changes only the tracker status and Hearth's closed flag. The summary, decisions, files, tracker comment and the result arriving in the channel's chat are kept as they are for a review. A change or more work in a closed task's chat still reopens it: `change_task` sets it back to in progress, and a follow-up the user wrote in the task's own chat can be handed in again.
+- `update_channel` can switch the setting when the user asks, and the channel's chat is told when automatic closing is on. `BRIEFING` is 10 because `finish_task`'s description and inputs and `update_channel`'s inputs changed; chats update themselves.
+
 ## Code reviews
 
 - Ported from the user's own Orca plugin, [orca-review](https://github.com/tim-mcdonald/orca-review): the prompts, the diff reading, the coverage count, and the GitHub and GitLab calls. The screens and the runner are new. Its folder is `review/`, and nothing in it knows bb.

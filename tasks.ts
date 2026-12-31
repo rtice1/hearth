@@ -35,11 +35,11 @@ export type Said = {
 /** Enough to split a big job, few enough to follow and to pay for. */
 const MAX_HELPERS = 6;
 
-export const TASK_INSTRUCTIONS = `You are working on one task in the user's Hearth workspace. Do all of the work here. Ask the user if you are blocked. When the work meets "Done when", call finish_task with a short summary, the paths of files you made for the user and the choices you made that the user may want to know about, then repeat that summary as your final message. Only the user marks a task done. Do not send, publish, merge, buy or delete anything without the user's approval.`;
+export const TASK_INSTRUCTIONS = `You are working on one task in the user's Hearth workspace. Do all of the work here. Ask the user if you are blocked. When the work meets "Done when", call finish_task with a short summary, the paths of files you made for the user and the choices you made that the user may want to know about, then repeat that summary as your final message. If something is still left for the user to do or decide, such as steps they must run or a choice they must make, set left_for_user so the task waits for their review. Do not send, publish, merge, buy or delete anything without the user's approval.`;
 
 export const LEAD_INSTRUCTIONS = `If the work has parts that can be done at the same time, split it: call create_subtask once per part, two to five in all, then end your turn. Helpers work in this same folder, so give each its own files and tell it exactly what the others expect from it. Their results arrive here. When all are in, join the parts, check the whole and call finish_task. Do small work yourself.`;
 export const HELPER_INSTRUCTIONS = `You help another task with one part of its work, in the same folder as other helpers. Change only the files you were given. Do not commit; the task you help does that. When your part is done, call finish_task. Its result goes to that task, not to the user.`;
-export const CODE_INSTRUCTIONS = `You are in your own copy of the project, a git worktree on its own branch. Commit your work on that branch before you call finish_task. Do not push, or open or merge a pull request, until the user asks for it. The user reads your changes beside this chat.`;
+export const CODE_INSTRUCTIONS = `You are in your own copy of the project, a git worktree on its own branch. Commit your work on that branch before you call finish_task. Do not push, or open or merge a pull request, until the user asks for it. The user reads your changes beside this chat, and this task waits for the user's review.`;
 
 export function environmentFor({ projectId, machineId }: Pick<Settings, "projectId" | "machineId">) {
   if (projectId === PERSONAL_PROJECT)
@@ -237,24 +237,27 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     return rows.some((row) => row.kind === "conversation" && row.role === "user" && row.initiator === "user" && row.createdAt > time);
   }
 
-  async function finish(threadId: string, summary: string, decisions: string[], files: string[]) {
+  async function finish(threadId: string, summary: string, decisions: string[], files: string[], leftForUser = false) {
     const link = store.links.byThread(threadId);
     if (!link?.taskId) throw new Error("This chat is not working on a task.");
     const task = await getTask(link.taskId);
     if (!task) throw new Error("This task was deleted from the tracker.");
     // Someone who writes in a closed task's chat wants more from it. An agent alone cannot reopen it.
     if (["done", "canceled"].includes(task.status) && !(await userWroteSince(threadId, Date.parse(task.updatedAt))))
-      throw new Error(`The user already marked ${task.key} ${task.status}. Leave it that way.`);
-    // A helper's result goes to its task, so there is nothing for the user to review.
-    await mutate("updateTask", { taskId: task.id, status: link.parentId ? "done" : "in_review", authorName: store.get(link.channelId)!.name });
-    store.links.close(link.id, link.parentId !== null);
+      throw new Error(`${task.key} is already ${task.status}. Leave it that way.`);
+    const channel = store.get(link.channelId)!;
+    // A helper's result goes to its task, so there is nothing for the user to review. A coding task, or one with something left for the user, waits for review even when the channel closes simple tasks automatically.
+    const closes = !link.parentId && channel.closeFinished && link.worktree !== 1 && !leftForUser;
+    const status: "done" | "in_review" = link.parentId || closes ? "done" : "in_review";
+    await mutate("updateTask", { taskId: task.id, status, authorName: channel.name });
+    store.links.close(link.id, status === "done");
     // Freeing the key lets the same request be made again later.
     store.links.set(link.id, { summary, decisions: JSON.stringify(decisions), files: JSON.stringify(files), requestKey: `finished:${link.id}` });
     await tracker("createComment", { taskId: task.id, body: summary, notify: false }, z.unknown()).catch((error) =>
       bb.log.warn(`Result of ${task.key} was saved but not added as a comment: ${message(error)}`),
     );
     changed();
-    return task.key;
+    return { key: task.key, status, autoClosed: closes };
   }
 
   async function view(channelId: string | null, also: string | null = null): Promise<TaskView[]> {

@@ -36,7 +36,7 @@ async function settled(threadId) {
 
 const { models } = await rpc("models", { providerId, machineId: null });
 const settings = {
-  purpose: "", color: "#6b7280", icon: "Folder", providerId, model, permissionMode, projectId: "proj_personal", machineId: null,
+  purpose: "", color: "#6b7280", icon: "Folder", providerId, model, permissionMode, projectId: "proj_personal", machineId: null, closeFinished: false,
   reasoningLevel: models.find((m) => m.id === model).defaultLevel,
 };
 await rpc("save", { id: "everything", settings: { ...settings, name: "Everything" }, newChat: false });

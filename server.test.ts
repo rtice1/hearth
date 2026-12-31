@@ -27,6 +27,7 @@ const settings: Settings = {
   permissionMode: "accept-edits",
   projectId: "proj_personal",
   machineId: null,
+  closeFinished: false,
 };
 
 let dispose: (() => Promise<void>) | undefined;
@@ -300,14 +301,15 @@ test("a second Start tap does not start a second chat", async () => {
 
 test("order and settings survive a reload", async () => {
   const t = await setup();
-  const a = await t.create({ name: "A" });
+  const a = await t.create({ name: "A", closeFinished: true });
   const b = await t.create({ name: "B" });
   await t.call("move", { id: b, by: -1 });
   const reloaded = await t.harness.lifecycle.reload(plugin);
   dispose = () => reloaded.harness.lifecycle.dispose();
   const { channels } = (await reloaded.harness.behavior.callRpc("list", null)) as { channels: ChannelView[] };
   expect(channels.map((c) => c.id)).toEqual(["everything", b, a]);
-  expect(channels[2]).toMatchObject({ purpose: "Plan trips", threadId: "thr_1" });
+  expect(channels[1]).toMatchObject({ closeFinished: false });
+  expect(channels[2]).toMatchObject({ purpose: "Plan trips", threadId: "thr_1", closeFinished: true });
 });
 
 test("groups keep their channels together and their place, and moving a channel leaves its chat alone", async () => {
@@ -486,6 +488,97 @@ test("a closed task takes a new result once the user wrote in its chat again", a
   t.rows("thr_2", [said("user", closed + 1)]);
   await t.tool("finish_task", { summary: "Two" }, "thr_2");
   expect(await t.tasks()).toMatchObject([{ state: "review", summary: "Two" }]);
+});
+
+test("finished simple tasks close themselves only in a channel that asks for it", async () => {
+  const t = await setup();
+  const id = await t.create();
+  expect(await t.find(id)).toMatchObject({ closeFinished: false });
+  await t.tool("create_task", job, "thr_1");
+  expect(await t.tool("finish_task", { summary: "Night train wins" }, "thr_2")).toContain("ready for the user to review");
+  expect(t.tracker.get("t1").status).toBe("in_review");
+  expect(await t.tasks()).toMatchObject([{ state: "review", summary: "Night train wins" }]);
+
+  await t.call("save", { id, settings: { ...settings, closeFinished: true }, newChat: false });
+  await t.tool("create_task", { ...job, title: "Count platforms" }, "thr_1");
+  const answer = await t.tool("finish_task", { summary: "There are 12", decisions: ["Used the timetable"], files: ["count.md"] }, "thr_3");
+  expect(answer).toContain("TRAVEL-2 is done");
+  expect(t.tracker.get("t2").status).toBe("done");
+  const closed = (await t.tasks()).find((task: any) => task.key === "TRAVEL-2");
+  expect(closed).toMatchObject({ state: "done", summary: "There are 12" });
+  expect((await t.call("task_details", { id: closed.id })).decisions).toEqual(["Used the timetable"]);
+  expect(t.callRpc).toHaveBeenCalledWith(
+    expect.objectContaining({ method: "createComment", input: expect.objectContaining({ taskId: "t2", body: "There are 12" }) }),
+  );
+});
+
+test("coding tasks wait for review even when the channel closes simple tasks", async () => {
+  const t = await setup();
+  await t.create({ projectId: "proj_git", closeFinished: true });
+  await t.tool("create_task", job, "thr_1");
+  const answer = await t.tool("finish_task", { summary: "Refactored" }, "thr_2");
+  expect(answer).toContain("ready for the user to review");
+  expect(t.tracker.get("t1").status).toBe("in_review");
+  expect(await t.tasks()).toMatchObject([{ state: "review", code: true, summary: "Refactored" }]);
+});
+
+test("a task with something left for the user waits for review", async () => {
+  const t = await setup();
+  await t.create({ closeFinished: true });
+  await t.tool("create_task", job, "thr_1");
+  const answer = await t.tool("finish_task", { summary: "Run these steps on the server", left_for_user: true }, "thr_2");
+  expect(answer).toContain("ready for the user to review");
+  expect(t.tracker.get("t1").status).toBe("in_review");
+  expect(await t.tasks()).toMatchObject([{ state: "review", summary: "Run these steps on the server" }]);
+});
+
+test("a helper still closes itself in a channel that closes finished tasks", async () => {
+  const t = await setup();
+  await t.create({ closeFinished: true });
+  await t.tool("create_task", job, "thr_1");
+  const lead = (await t.tasks())[0];
+  await t.tool("create_subtask", part("Hero"), lead.threadId);
+  const helper = (await t.tasks()).find((task: any) => task.parentId === lead.id)!;
+  expect(helper.threadId).toBeTruthy();
+  expect(await t.tool("finish_task", { summary: "Hero done" }, helper.threadId)).toContain("ready for the user to review");
+  expect(t.tracker.get("t2").status).toBe("done");
+  expect((await t.tasks()).find((task: any) => task.id === helper.id)).toMatchObject({ state: "done", summary: "Hero done" });
+});
+
+test("an automatically closed task reopens for a change and takes a follow-up after the user wrote in its chat", async () => {
+  const t = await setup();
+  await t.create({ closeFinished: true });
+  await t.tool("create_task", job, "thr_1");
+  await t.tool("finish_task", { summary: "Night train wins" }, "thr_2");
+  expect(t.tracker.get("t1").status).toBe("done");
+  expect(await t.tasks()).toMatchObject([{ state: "done" }]);
+  await expect(t.tool("finish_task", { summary: "Again" }, "thr_2")).rejects.toThrow("Leave it that way");
+
+  const closed = Date.parse(t.tracker.get("t1").updatedAt);
+  t.rows("thr_2", [{ kind: "conversation", role: "user", initiator: "user", text: "Check the weekend too", createdAt: closed + 1 }]);
+  await t.tool("finish_task", { summary: "Weekend too" }, "thr_2");
+  expect(await t.tasks()).toMatchObject([{ state: "done", summary: "Weekend too" }]);
+
+  const reopened = await t.tool("change_task", { task: "TRAVEL-1", change: "Include buses" }, "thr_1");
+  expect(reopened).toContain("Reopened TRAVEL-1 for the change.");
+  expect(t.tracker.get("t1").status).toBe("in_progress");
+  expect((await t.tasks())[0].state).not.toBe("done");
+  await t.tool("finish_task", { summary: "Buses included" }, "thr_2");
+  expect(t.tracker.get("t1").status).toBe("done");
+  expect(await t.tasks()).toMatchObject([{ state: "done", summary: "Buses included" }]);
+});
+
+test("Everything can switch whether a channel closes finished tasks automatically", async () => {
+  const t = await setup();
+  const main = await t.startEverything();
+  const id = await t.create();
+  const chat = (await t.find(id)).threadId!;
+  expect(await t.instructions({ role: "channel", channelId: id }, chat)).not.toContain("close themselves");
+  expect(await t.tool("update_channel", { channel: "Travel", close_finished: true }, main)).toContain("Finished simple tasks will close automatically");
+  expect(await t.find(id)).toMatchObject({ closeFinished: true, name: "Travel", purpose: "Plan trips" });
+  expect(await t.instructions({ role: "channel", channelId: id }, chat)).toContain("close themselves");
+  expect(await t.tool("update_channel", { channel: "Travel", close_finished: false }, main)).toContain("Finished tasks will wait for review");
+  expect(await t.find(id)).toMatchObject({ closeFinished: false });
 });
 
 test("a task whose chat could not start shows as failed and can be retried without a duplicate", async () => {
@@ -1151,6 +1244,15 @@ test("the library collects what a task made, once, and follows its changes", asy
   t.disk.set("/work/plan.md", "again");
   await t.goQuiet();
   expect(await t.items()).toEqual([]);
+});
+
+test("a task closed automatically still hands its files to the library", async () => {
+  const t = await withTask({ closeFinished: true });
+  t.disk.set("/work/report.html", "<title>Report</title>");
+  expect(await t.tool("finish_task", { summary: "Done", files: ["report.html"] }, "thr_2")).toContain("TRAVEL-1 is done");
+  expect((await t.tasks())[0]).toMatchObject({ state: "done", summary: "Done" });
+  await t.goQuiet();
+  expect((await t.items()).map((item: any) => item.path)).toEqual(["/work/report.html"]);
 });
 
 test("a code channel lists only files handed in from the task's own folder", async () => {

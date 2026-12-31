@@ -8,7 +8,7 @@ The way of working is inspired by Duet and Raycast Agents. No code was copied fr
 
 - **Everything:** one chat that knows all channels. Talk anything through there. Work that comes out of it becomes a task in the channel that fits. That channel follows it, gets the result, and is where you go on talking about it.
 - **Channels:** each has its own agent, model, permissions, project, color and icon. Channels can be grouped.
-- **Tasks:** see what is working, what needs you and what is done. A big task can split among up to 6 helpers.
+- **Tasks:** see what is working, what needs you and what is done. A channel can close finished simple tasks automatically, while coding tasks wait for review. A big task can split among up to 6 helpers.
 - **Schedules:** repeating tasks, a morning brief, check-ins, quiet hours and a daily limit.
 - **Library and search:** the documents, pages, images and tables that agents make, and one search across everything.
 - **Coding tasks:** in a git project, each task works in its own worktree. Its changes, their review and its pull or merge request show beside the chat. **Ship** has the work reviewed and fixed, opens the request and watches it. You merge.
@@ -79,7 +79,7 @@ Hearth also uses parts of bb's plugin API that are marked experimental. There is
 
 ## Good to know
 
-- **Off at first:** the morning brief, check-ins, channel summaries and Auto-fix. Schedules made by an agent stay off until you switch them on.
+- **Off at first:** the morning brief, check-ins, channel summaries, Auto-fix and closing finished tasks automatically. Schedules made by an agent stay off until you switch them on.
 - **Scheduled work can run without asking.** This is so in channels with full access, and always with Pi, which has no approval mode.
 - **When agents push code:** after you press Ship or Only open it, ask for it in the chat, or send review findings while a request is open. With Auto-fix on, they push fixes without asking each time. Agents are told never to merge, but nothing technically blocks them.
 - **Reviews use your agent's account.** A big change is read in up to 4 parts, and each fix is read again. Choose the reviewer in Everything's settings.

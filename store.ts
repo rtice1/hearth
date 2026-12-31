@@ -149,10 +149,12 @@ export const MIGRATIONS = [
   `CREATE TABLE dismissed_findings (repo TEXT PRIMARY KEY, patterns TEXT NOT NULL)`,
   // How far shipping a task has come: 0 not asked for, 1 reviewing and fixing, 2 opening the request, 3 watching it.
   `ALTER TABLE task_links ADD COLUMN ship INTEGER NOT NULL DEFAULT 0`,
+  // A channel that closes finished simple tasks automatically.
+  `ALTER TABLE channels ADD COLUMN close_finished INTEGER NOT NULL DEFAULT 0`,
 ];
 
 /** Raise this when a tool's own description or inputs change. Other changes to what a chat is told are noticed by themselves. */
-export const BRIEFING = 9;
+export const BRIEFING = 10;
 
 const LINK_COLUMNS = `id, request_key AS requestKey, channel_id AS channelId, origin_thread_id AS originThreadId,
   parent_id AS parentId, title, instructions, done_when AS doneWhen, task_id AS taskId, task_key AS taskKey, thread_id AS threadId,
@@ -241,10 +243,11 @@ const SCHEDULE_COLUMNS = "id, kind, automation_id AS automationId, channel_id AS
 const COLUMNS = `id, kind, name, purpose, color, icon, provider_id AS providerId, model,
   reasoning_level AS reasoningLevel, permission_mode AS permissionMode,
   bb_project_id AS projectId, machine_id AS machineId, thread_id AS threadId,
-  group_name AS "group", archived_at IS NOT NULL AS archived, summary, summary_updated_at AS summaryUpdatedAt`;
+  group_name AS "group", archived_at IS NOT NULL AS archived, summary, summary_updated_at AS summaryUpdatedAt,
+  close_finished AS closeFinished`;
 
-type Row = Omit<Channel, "archived"> & { archived: number };
-const toChannel = (row: Row): Channel => ({ ...row, archived: row.archived === 1 });
+type Row = Omit<Channel, "archived" | "closeFinished"> & { archived: number; closeFinished: number };
+const toChannel = (row: Row): Channel => ({ ...row, archived: row.archived === 1, closeFinished: row.closeFinished === 1 });
 
 export type Store = ReturnType<typeof openStore>;
 
@@ -266,9 +269,9 @@ export function openStore(storage: BbPluginApi["storage"]) {
       .prepare(
         `UPDATE channels SET name = @name, purpose = @purpose, color = @color, icon = @icon, provider_id = @providerId,
          model = @model, reasoning_level = @reasoningLevel, permission_mode = @permissionMode,
-         bb_project_id = @projectId, machine_id = @machineId WHERE id = @id`,
+         bb_project_id = @projectId, machine_id = @machineId, close_finished = @closeFinished WHERE id = @id`,
       )
-      .run({ ...s, id });
+      .run({ ...s, id, closeFinished: s.closeFinished ? 1 : 0 });
 
   const latestCopy = (threadId: string) =>
     db.prepare<[string], string>("SELECT thread_id FROM chat_copies WHERE old_id = ?").pluck().get(threadId) ?? threadId;

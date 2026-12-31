@@ -7,7 +7,7 @@ const app = await loadPluginApp(() => import("./app"));
 const channel = {
   id: "c1", kind: "channel", name: "Travel", purpose: "Plan trips", color: "#3b82f6", icon: "Globe",
   providerId: "claude-code", model: "sonnet", reasoningLevel: "medium", permissionMode: "accept-edits",
-  projectId: "proj_personal", machineId: null, threadId: "thr_1", group: null as string | null, archived: false,
+  projectId: "proj_personal", machineId: null, closeFinished: false, threadId: "thr_1", group: null as string | null, archived: false,
   status: "needs-input", error: null, outdated: false, pastChats: [], summary: null, summaryUpdatedAt: null,
 };
 const everything = { ...channel, id: "everything", kind: "everything", name: "Everything", purpose: "", status: "idle", summary: null };
@@ -194,10 +194,24 @@ test("cancelling a chat replacement does not submit the form", async () => {
 test("summary settings belong to Everything and show the last failure", async () => {
   const main = render("everything/settings");
   await main.findByText(/Out of credit/);
+  expect(main.queryByRole("switch", { name: "Close finished tasks automatically" })).toBeNull();
   main.lifecycle.unmount();
   const page = render("c1/settings");
   await page.findByRole("button", { name: "Save" });
   expect(page.queryByText("Channel summaries")).toBeNull();
+  page.lifecycle.unmount();
+});
+
+test("a channel can close finished tasks automatically", async () => {
+  const saved: any[] = [];
+  const page = render("c1/settings", (input) => (saved.push(input.settings), { result: "saved", id: "c1" }));
+  const toggle = await page.findByRole("switch", { name: "Close finished tasks automatically" });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(page.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saved).toHaveLength(1));
+  expect(saved[0]).toMatchObject({ closeFinished: true });
   page.lifecycle.unmount();
 });
 
@@ -232,7 +246,7 @@ test("a new channel takes its agent from Everything but the most careful permiss
   fireEvent.click(page.getByRole("button", { name: "Teal" }));
   fireEvent.click(page.getByRole("button", { name: "Create channel" }));
   await waitFor(() => expect(saved).toHaveLength(1));
-  expect(saved[0]).toMatchObject({ name: "Garden", color: "#10b981", providerId: "claude-code", model: "sonnet", permissionMode: "accept-edits" });
+  expect(saved[0]).toMatchObject({ name: "Garden", color: "#10b981", providerId: "claude-code", model: "sonnet", permissionMode: "accept-edits", closeFinished: false });
   page.lifecycle.unmount();
 });
 
