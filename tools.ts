@@ -38,8 +38,8 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
     return caller;
   }
 
-  /** The channel new work goes to. A channel's own chat can only pick itself. */
-  function targetOf(threadId: string, channel: string | undefined): Channel {
+  /** The channel new work or a change goes to. A channel's own chat can only pick itself. */
+  function targetOf(threadId: string, channel: string | undefined, action = "start tasks for"): Channel {
     const caller = callerOf(threadId);
     const choices = store.list().filter((c) => c.kind === "channel" && !c.archived);
     const target =
@@ -51,7 +51,7 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
     if (!target)
       throw new Error(
         caller.kind === "channel"
-          ? `This chat can only start tasks for ${caller.name}. Tell the user which channel fits.`
+          ? `This chat can only ${action} ${caller.name}. Tell the user which channel fits.`
           : `Choose one of these channels, or ask the user if none fits: ${choices.map((c) => `${c.name} (${c.purpose.slice(0, 150)})`).join("; ") || "there are none yet"}.`,
       );
     return target;
@@ -221,6 +221,74 @@ export function registerChannelTools(bb: BbPluginApi, { store, save, tasks, sche
         })
         .catch((error) => bb.log.warn(`${target.name} was not told about ${link.taskKey}: ${message(error)}`));
       return `${started} The result and all further talk about it go to that channel, not here. Link for the user: [${target.name}](/threads/${store.currentChat(chat)})`;
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "change_task",
+    description:
+      "Send a change or more instructions to a task that already exists. It goes to the task's own chat; use it instead of create_task for work that is already a task. A finished or in-review task is reopened for the change.",
+    presentation: { label: { pending: "Sending the change", completed: "Sent the change" } },
+    parameters: z.object({
+      task: z.string().trim().min(1).describe("Task key from list_channels or channel_status, such as AB-12"),
+      change: z.string().trim().min(1).max(20000).describe("What to change or add. The task cannot see this chat."),
+      channel: z.string().optional().describe("Channel name. Required in Everything."),
+    }),
+    async execute({ task: wanted, change, channel }, { threadId }) {
+      const caller = callerOf(threadId);
+      const target = targetOf(threadId, channel, "change tasks for");
+      const link = store.links.byTaskKey(wanted);
+      if (!link) {
+        const known = store.links
+          .list(target.id)
+          .filter((l) => l.taskKey && !l.parentId)
+          .map((l) => `${l.taskKey} (${l.title})`)
+          .join(", ");
+        throw new Error(`No task ${wanted} in ${target.name}. It has: ${known || "none"}.`);
+      }
+      const key = link.taskKey!;
+      if (link.channelId !== target.id)
+        throw new Error(
+          caller.kind === "everything"
+            ? `${key} is in ${store.get(link.channelId)?.name ?? "another channel"}, not ${target.name}.`
+            : `${key} belongs to ${store.get(link.channelId)?.name ?? "another channel"}. This chat can only change tasks in ${target.name}.`,
+        );
+      if (link.parentId) {
+        const parent = store.links.get(link.parentId);
+        throw new Error(`${key} is a helper of ${parent?.taskKey ?? "another task"}. Change ${parent?.taskKey ?? "that task"} instead.`);
+      }
+
+      const said = await tasks.say(
+        link.id,
+        `The user asks for this change from the ${caller.name} chat:\n\n${change}\n\nMake the change, then call finish_task with the result.`,
+        true,
+      );
+      const answer: string[] = [];
+      if (said.reopened) answer.push(`Reopened ${key} for the change.`);
+      if (said.waiting)
+        answer.push(
+          said.reopened
+            ? "It is waiting on the user, so it will see the change once the user answers."
+            : `${key} is waiting on the user. The change is queued, and it will see it once the user answers.`,
+        );
+      else if (said.queued)
+        answer.push(
+          said.reopened
+            ? "It is still working, so it will see the change after its current step."
+            : `${key} is still working. The change is queued, and it will see it after its current step.`,
+        );
+      else if (!said.reopened) answer.push(`Sent the change to ${key}.`);
+      const arrives = store.currentChat(link.originThreadId);
+      if (arrives === threadId) answer.push("Its result will arrive here.");
+      else {
+        const there = store.get(store.channelOfChat(arrives) ?? "");
+        answer.push(
+          there
+            ? `Its result will arrive in ${there.name}, not here. Link for the user: [${there.name}](/threads/${arrives})`
+            : "Its result will arrive in the chat that started it, not here.",
+        );
+      }
+      return answer.join(" ");
     },
   });
 
