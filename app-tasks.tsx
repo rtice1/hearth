@@ -193,7 +193,7 @@ export function TaskList({ tasks, error, channels, channel, selectedId, adding, 
                 const note = [all && nameOf(task.channelId), task.error ?? task.summary].filter(Boolean).join(" \u00b7 ");
                 return (
                   <li key={task.id} className={APPEAR}>
-                    <RightClick menu={<TaskActions task={task} act={act} />}>
+                    <RightClick menu={(!isClosed(task) || task.threadId) && <TaskActions task={task} act={act} />}>
                       <Row active={task.id === selectedId} onClick={() => open(`task/${task.id}`)}>
                         <span className="flex h-5 items-center self-start">
                           <StateIcon state={task.state} />

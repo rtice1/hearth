@@ -280,7 +280,8 @@ export function RightClick({ menu, className, children }: { menu: ReactNode; cla
       className={cn("relative", className)}
       onContextMenu={(event) => {
         // Text boxes keep the system's menu, and the innermost item wins.
-        if (event.defaultPrevented || (event.target as Element).closest("input, textarea")) return;
+        // Menus opened from inside count as inside for React, but not for the page.
+        if (!menu || !event.currentTarget.contains(event.target as Node) || event.defaultPrevented || (event.target as Element).closest("input, textarea")) return;
         event.preventDefault();
         const box = event.currentTarget.getBoundingClientRect();
         setAt({ left: event.clientX - box.left, top: event.clientY - box.top });

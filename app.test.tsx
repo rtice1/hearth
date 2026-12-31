@@ -442,6 +442,17 @@ test("a right click opens what can be done with a channel, a task and a file", a
   files.lifecycle.unmount();
 });
 
+test("a file that already refreshes on a schedule opens that schedule from the list", async () => {
+  Object.assign(plan, { itemId: "f1" });
+  const page = render("item/f1/schedule");
+  try {
+    await page.findByDisplayValue("Check fares");
+  } finally {
+    page.lifecycle.unmount();
+    Object.assign(plan, { itemId: null });
+  }
+});
+
 test("deleting a channel asks first", async () => {
   const page = render("c1/delete");
   await page.findByText("Delete Travel?");

@@ -624,8 +624,8 @@ export default function plugin(bb: BbPluginApi) {
       if (channel.kind === "everything") throw new Error("Everything cannot be deleted.");
       if (switching.has(id) || updating.has(id)) throw new Error("This chat is being updated. Try again in a moment.");
       // These come first, so nothing is left running for a channel that is gone. If one fails, the channel stays and can be deleted again.
-      for (const s of store.schedules.list()) if (s.channelId === id) await schedules.remove(s.id);
       for (const task of store.links.list(id)) if (!task.closed && !task.parentId) await tasks.act(task.id, "cancel");
+      for (const s of store.schedules.list()) if (s.channelId === id) await schedules.remove(s.id);
       const chats = store.chatsOf(id);
       const live = await liveThreads(chats);
       for (const { id: threadId, status } of live.values())

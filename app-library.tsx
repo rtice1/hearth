@@ -243,7 +243,7 @@ function Hits({ hits, failed, channelOf, onOpen }: {
 
 export function ItemPage({ item, start, channel, open, onBack }: { item: ItemView; /** A form to begin with. */ start?: string; channel: ChannelView; open: (subPath: string) => void; onBack: () => void }) {
   const rpc = useRpc<typeof rpcContract>();
-  const { schedules } = useSchedules();
+  const { schedules, error: unread } = useSchedules();
   const [mode, setMode] = useState<"show" | "rename" | "schedule">(start === "rename" || start === "schedule" ? start : "show");
   const [text, setText] = useState("");
   const [note, setNote] = useState<string | null>(null);
@@ -300,7 +300,10 @@ export function ItemPage({ item, start, channel, open, onBack }: { item: ItemVie
         )}
       </header>
       {error && <Bar><Problem>{error}</Problem></Bar>}
-      {mode === "schedule" ? (
+      {mode === "schedule" && !schedules ? (
+        // The form fills itself in once, so it waits for a schedule the file may already have.
+        unread ? <Bar><Problem>{unread}</Problem></Bar> : <ListLoadingPlaceholder label="Loading schedule" />
+      ) : mode === "schedule" ? (
         <div className="mx-auto w-full max-w-3xl flex-1 overflow-y-auto p-3">
           <ScheduleForm
             schedule={refresh ?? null}
