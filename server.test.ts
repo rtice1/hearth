@@ -38,6 +38,7 @@ afterEach(async () => {
 async function setup() {
   let count = 0;
   const statuses = new Map<string, string>();
+  const pending = new Set<string>();
   const chats = new Map<string, any[]>();
   const disk = new Map<string, string>();
   const found: any[] = [];
@@ -106,7 +107,7 @@ async function setup() {
         list: async ({ threadIds, parentThreadId }: any) =>
           (threadIds ?? [...metadata].filter(([, m]) => m.parent === parentThreadId).map(([id]) => id))
             .filter((id: string) => statuses.has(id))
-            .map((id: string) => ({ id, status: statuses.get(id), hasPendingInteraction: false, latestAttentionAt: 0, lastReadAt: 1 })),
+            .map((id: string) => ({ id, status: statuses.get(id), hasPendingInteraction: pending.has(id), latestAttentionAt: 0, lastReadAt: 1 })),
       },
       environments: { get: async () => ({ id: "env_1", hostId: "host_1", path: git.path ?? "/work", branchName: "bb/fix", mergeBaseBranch: "main" }) },
       projects: {
@@ -185,7 +186,7 @@ async function setup() {
   const greet = (threadId: string) =>
     harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: threadId }), lastAssistantText: "Ready" });
   const rows = (threadId: string, all: any[]) => chats.set(threadId, all);
-  return { git, disk, found, rows, talk, greet, markRead, summarize, archive, retry, tasks, tracker, callRpc, tool, startEverything, harness, statuses, spawn, fork, stop, update, send, call, channels, find, create, instructions };
+  return { git, disk, found, rows, talk, greet, markRead, summarize, archive, retry, tasks, tracker, callRpc, tool, startEverything, harness, statuses, pending, spawn, fork, stop, update, send, call, channels, find, create, instructions };
 }
 
 test("starts with one Everything, which cannot be archived", async () => {
@@ -552,6 +553,121 @@ test("a task started from Everything belongs to its channel's chat, which is tol
   t.statuses.delete(chat);
   expect(await t.tool("create_task", { ...job, title: "Later", channel: "travel" }, main)).toContain("The result will arrive here");
   expect(t.spawn.mock.lastCall![0].parentThreadId).toBe(main);
+});
+
+test("a channel's chat can pass a change to a running task, which sees it after its current step", async () => {
+  const t = await setup();
+  await t.create();
+  await t.tool("create_task", job, "thr_1");
+  t.statuses.set("thr_2", "active");
+  const answer = await t.tool("change_task", { task: "travel-1", change: "Also compare buses" }, "thr_1");
+  expect(answer).toContain("TRAVEL-1 is still working. The change is queued, and it will see it after its current step.");
+  expect(answer).toContain("Its result will arrive here.");
+  expect(t.send).toHaveBeenLastCalledWith({
+    threadId: "thr_2",
+    mode: "queue-if-active",
+    input: [{ type: "text", text: expect.stringContaining("Also compare buses"), mentions: [] }],
+  });
+  expect(t.send.mock.calls.at(-1)![0].input[0].text).toContain("from the Travel chat");
+  expect(t.tracker.get("t1").status).toBe("in_progress");
+});
+
+test("a finished or in-review task is reopened for a change", async () => {
+  const t = await setup();
+  await t.create();
+  await t.tool("create_task", job, "thr_1");
+  await t.tool("finish_task", { summary: "Night train wins" }, "thr_2");
+  expect(t.tracker.get("t1").status).toBe("in_review");
+  const reopened = await t.tool("change_task", { task: "TRAVEL-1", change: "Include bus times" }, "thr_1");
+  expect(reopened).toContain("Reopened TRAVEL-1 for the change.");
+  expect(reopened).toContain("Its result will arrive here.");
+  expect(t.tracker.get("t1").status).toBe("in_progress");
+  expect(t.send.mock.calls.at(-1)![0]).toMatchObject({ threadId: "thr_2", input: [{ text: expect.stringContaining("Include bus times") }] });
+
+  await t.call("task_action", { id: (await t.tasks())[0].id, action: "done" });
+  expect(t.tracker.get("t1").status).toBe("done");
+  expect(await t.tool("change_task", { task: "TRAVEL-1", change: "Make it shorter" }, "thr_1")).toContain("Reopened TRAVEL-1 for the change.");
+  expect(t.tracker.get("t1").status).toBe("in_progress");
+
+  await t.call("task_action", { id: (await t.tasks())[0].id, action: "cancel" });
+  expect(t.tracker.get("t1").status).toBe("canceled");
+  expect(await t.tool("change_task", { task: "TRAVEL-1", change: "One more try" }, "thr_1")).toContain("Reopened TRAVEL-1 for the change.");
+  expect(t.tracker.get("t1").status).toBe("in_progress");
+});
+
+test("a task waiting on the user gets a change queued until they answer", async () => {
+  const t = await setup();
+  await t.create();
+  await t.tool("create_task", job, "thr_1");
+  t.statuses.set("thr_2", "active");
+  t.pending.add("thr_2");
+  const answer = await t.tool("change_task", { task: "TRAVEL-1", change: "Also compare buses" }, "thr_1");
+  expect(answer).toContain("TRAVEL-1 is waiting on the user. The change is queued, and it will see it once the user answers.");
+  expect(t.send).toHaveBeenLastCalledWith(expect.objectContaining({ threadId: "thr_2", mode: "queue-if-active" }));
+  expect((await t.tasks())[0].state).toBe("needs-input");
+});
+
+test("a channel can only change its own tasks, and Everything must name the channel", async () => {
+  const t = await setup();
+  const main = await t.startEverything();
+  const travel = await t.create();
+  const garden = await t.create({ name: "Garden" });
+  await t.tool("create_task", { ...job, channel: "Travel" }, main);
+  await t.tool("create_task", { ...job, title: "Plan garden", channel: "Garden" }, main);
+  const travelChat = (await t.find(travel)).threadId!;
+  const gardenChat = (await t.find(garden)).threadId!;
+
+  await expect(t.tool("change_task", { task: "GARDEN-2", change: "Add herbs" }, travelChat)).rejects.toThrow("GARDEN-2 belongs to Garden");
+  await expect(t.tool("change_task", { task: "GARDEN-2", change: "Add herbs", channel: "Garden" }, travelChat)).rejects.toThrow("can only change tasks for Travel");
+  await expect(t.tool("change_task", { task: "TRAVEL-9", change: "Add buses" }, travelChat)).rejects.toThrow("No task TRAVEL-9 in Travel. It has: TRAVEL-1 (Compare trains)");
+  await expect(t.tool("change_task", { task: "TRAVEL-1", change: "Add buses" }, main)).rejects.toThrow("Choose one of these channels");
+  await expect(t.tool("change_task", { task: "GARDEN-2", change: "Add herbs", channel: "Travel" }, main)).rejects.toThrow("GARDEN-2 is in Garden, not Travel");
+
+  const elsewhere = await t.tool("change_task", { task: "garden-2", change: "Add herbs", channel: "garden" }, main);
+  expect(elsewhere).toContain("Sent the change to GARDEN-2.");
+  expect(elsewhere).toContain(`Its result will arrive in Garden, not here. Link for the user: [Garden](/threads/${gardenChat})`);
+  expect(t.send.mock.calls.at(-1)![0]).toMatchObject({ threadId: "thr_5", input: [{ text: expect.stringContaining("from the Everything chat") }] });
+
+  const own = await t.tool("change_task", { task: "TRAVEL-1", change: "Add buses", channel: "Travel" }, travelChat);
+  expect(own).toContain("Sent the change to TRAVEL-1.");
+  expect(own).toContain("Its result will arrive here.");
+  expect(t.send.mock.calls.at(-1)![0].threadId).toBe("thr_4");
+});
+
+test("a task with no chat cannot be changed", async () => {
+  const t = await setup();
+  await t.create();
+  t.spawn.mockRejectedValueOnce(new Error("no quota"));
+  await t.tool("create_task", job, "thr_1").catch(() => {});
+  expect(await t.tasks()).toMatchObject([{ key: "TRAVEL-1", state: "failed", threadId: null }]);
+  await expect(t.tool("change_task", { task: "TRAVEL-1", change: "Add buses" }, "thr_1")).rejects.toThrow("TRAVEL-1 has no chat yet");
+  expect(t.send).not.toHaveBeenCalled();
+
+  await t.tool("create_task", { ...job, title: "Plan hotels" }, "thr_1");
+  t.statuses.delete("thr_2");
+  await expect(t.tool("change_task", { task: "TRAVEL-2", change: "Add buses" }, "thr_1")).rejects.toThrow("TRAVEL-2's chat is gone");
+  expect(t.send).not.toHaveBeenCalled();
+});
+
+test("a task deleted from the tracker cannot be changed", async () => {
+  const t = await setup();
+  await t.create();
+  await t.tool("create_task", job, "thr_1");
+  t.tracker.delete("t1");
+  await expect(t.tool("change_task", { task: "TRAVEL-1", change: "Add buses" }, "thr_1")).rejects.toThrow("deleted from the tracker");
+  expect(t.send).not.toHaveBeenCalled();
+});
+
+test("channel chats are told about change_task, and task chats are not", async () => {
+  const t = await setup();
+  const id = await t.create();
+  await t.tool("create_task", job, "thr_1");
+  const channelBrief = await t.instructions({ role: "channel", channelId: id }, "thr_1");
+  expect(channelBrief).toContain("change_task");
+  const taskBrief = await t.instructions(t.spawn.mock.calls[1]![0].pluginMetadata, "thr_2");
+  expect(taskBrief).not.toContain("change_task");
+  const main = await t.startEverything();
+  expect(await t.instructions({ channelId: "everything" }, main)).toContain("change_task");
 });
 
 test("open tasks report to a channel's new chat after a handover", async () => {
@@ -1225,6 +1341,18 @@ test("a task splits into helpers in its own folder, whose results go to it and n
   expect(await helpers()).toEqual([]);
   const { tasks } = await t.call("tasks", { also: t.lead.id });
   expect(new Set(tasks.filter((h: any) => h.parentId === t.lead.id).map((h: any) => h.state))).toEqual(new Set(["done", "canceled"]));
+});
+
+test("a helper is changed through the task it helps", async () => {
+  const t = await withLead();
+  await t.tool("create_subtask", part("Hero"), t.lead.threadId);
+  const helper = await vi.waitFor(async () => {
+    const found = (await t.tasks()).find((task: any) => task.parentId === t.lead.id && task.threadId);
+    expect(found).toBeTruthy();
+    return found;
+  });
+  await expect(t.tool("change_task", { task: helper.key, change: "Make it taller" }, "thr_1")).rejects.toThrow(`is a helper of ${t.lead.key}`);
+  expect(await t.tool("change_task", { task: t.lead.key, change: "Make the hero taller" }, "thr_1")).toContain("Sent the change to TRAVEL-1.");
 });
 
 test("notes reach the agents of their channel, and Everything's reach all", async () => {

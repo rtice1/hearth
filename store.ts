@@ -306,6 +306,7 @@ export function openStore(storage: BbPluginApi["storage"]) {
     get: (id: string) => linksWhere("WHERE id = ?", id)[0],
     byKey: (key: string) => linksWhere("WHERE request_key = ?", key)[0],
     byTask: (taskId: string) => linksWhere("WHERE task_id = ?", taskId)[0],
+    byTaskKey: (key: string) => linksWhere("WHERE task_key = ? COLLATE NOCASE", key)[0],
     byThread: (threadId: string) => linksWhere("WHERE thread_id = ?", threadId)[0],
     helpersOf: (id: string) => linksWhere("WHERE parent_id = ? ORDER BY created_at", id),
     shipping: () => linksWhere("WHERE ship IN (1, 2) AND thread_id IS NOT NULL AND closed_at IS NULL"),

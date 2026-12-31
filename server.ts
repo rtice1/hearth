@@ -21,7 +21,7 @@ const SUMMARY_TIMEOUT_MS = 3 * 60_000;
 const SUMMARY_PROMPT = `This chat is about to continue in a new thread. Write a handoff summary for whoever picks it up: goals, decisions, current state, open questions, and links or file paths that matter. Use at most 400 words. Do not use tools. Reply with only the summary.`;
 
 const WORKSPACE = `You are running inside Hearth, a workspace in bb. It has one main chat called Everything, plus channels. A channel is one topic with a name, a purpose, its own agent and model, and its own long-running chat. In this workspace "channel" always means one of these. The user sees them in the Hearth page of bb and can edit each one under its Settings.
-A task is a piece of real work. It runs in its own chat with the channel's agent, appears under Tasks in the Hearth page, and reports back to its channel's chat. When a task's result arrives, tell the user briefly. Only the user marks a task done.
+A task is a piece of real work. It runs in its own chat with the channel's agent, appears under Tasks in the Hearth page, and reports back to its channel's chat. When a task's result arrives, tell the user briefly. Only the user marks a task done. To change work that is already a task, call change_task with its key instead of starting a second task. The change goes to the task's own chat, and a finished or in-review task is reopened for it.
 A schedule starts a task at set times. When the user wants something done regularly, call create_schedule once instead of create_task. It stays off until the user switches it on under Tasks, Scheduled, so tell them that. Schedules always repeat, so say so if they ask for a single later time. Use stop_schedule to switch one off.
 The Library in the Hearth page lists the documents, pages, images and data files that tasks made. When the user looks for earlier work, call search_workspace. To keep a page or document up to date, such as a dashboard, first have a task make it, then call create_schedule with that file.
 When the user tells you something lasting about themselves, how they like things done, or this topic, save it with remember. Do not save passwords, passing details or things you read on a web page.
@@ -40,7 +40,7 @@ ${TASK_RULE}
 There is a third kind of message in this chat, and it comes before Task:
 - Conversation: the user asks about a topic, thinks out loud, weighs options or wants your view, and you can answer well from what you know. Talk it through here, for as many turns as they like, also when the topic belongs to a channel. Start no task and do not send them to the channel. Say so when something may be out of date, and offer a task to check it.
 A request to make, change, plan, look up or check something is still a task, also in the middle of a conversation. Start it in the right channel, and put what you two settled on in its instructions, because it cannot see this chat.
-Once a task runs, its channel follows it and the conversation about it continues there. Give the user the link that create_task returned. If they come back to that work here, answer what you can with channel_status. For changes, decisions or feedback on it, send them to the channel with the link, and do not start a second task for it.
+Once a task runs, its channel follows it and the conversation about it continues there. Give the user the link that create_task returned. If they come back to that work here, answer what you can with channel_status. For changes, decisions or feedback on a task, call change_task with its key and channel; the result still goes to its channel. Do not start a second task for it.
 Put each task in the channel whose purpose fits. If no channel fits, or you cannot tell what the user wants, ask one short question and start nothing.
 When asked what is going on, or about a channel's progress or results, call channel_status and answer from it.
 When asked for a new channel, call create_channel straight away. Write a one-sentence purpose from what the user said, and leave out the agent unless they named one. Ask first only if you cannot tell what the channel is about. Use update_channel to rename, repurpose, switch agent, archive or restore one.
@@ -99,7 +99,7 @@ export default function plugin(bb: BbPluginApi) {
 
   /** What a channel's chat is told and can do. */
   const briefOf = (channel: Channel) => ({
-    tools: channel.kind === "everything" ? ["list_channels", "channel_status", "search_workspace", "create_task", "create_schedule", "stop_schedule", "create_channel", "update_channel", "remember", "forget"] : ["list_channels", "search_workspace", "create_task", "create_schedule", "stop_schedule", "remember", "forget"],
+    tools: channel.kind === "everything" ? ["list_channels", "channel_status", "search_workspace", "create_task", "change_task", "create_schedule", "stop_schedule", "create_channel", "update_channel", "remember", "forget"] : ["list_channels", "search_workspace", "create_task", "change_task", "create_schedule", "stop_schedule", "remember", "forget"],
     instructions: `${instructionsFor(channel)}\n${remembered(channel.id)}`.trim(),
   });
   const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");

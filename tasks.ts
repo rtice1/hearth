@@ -22,6 +22,15 @@ const mutation = z.object({
 
 export type LiveThread = { id: string; status: string; hasPendingInteraction: boolean };
 export type LiveThreads = (threadIds: string[]) => Promise<Map<string, LiveThread>>;
+/** What happened to a message to a task's chat. */
+export type Said = {
+  /** The task's chat was busy, so the message waits its turn. */
+  queued: boolean;
+  /** The task is waiting for the user to answer or approve something. */
+  waiting: boolean;
+  /** An in-review, done or canceled task went back to in progress. */
+  reopened: boolean;
+};
 
 /** Enough to split a big job, few enough to follow and to pay for. */
 const MAX_HELPERS = 6;
@@ -330,23 +339,31 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     changed();
   }
 
-  /** Says something in a task's own chat. False if it is busy. A change request also reopens a task that was done. */
-  async function say(id: string, text: string, change: boolean): Promise<boolean> {
+  /** Says something in a task's own chat. Null if it is busy, unless this is a change request, which waits its turn. A change request also reopens a task that was done. */
+  async function say(id: string, text: string, change: true): Promise<Said>;
+  async function say(id: string, text: string, change: false): Promise<Said | null>;
+  async function say(id: string, text: string, change: boolean): Promise<Said | null> {
     const link = store.links.get(id);
-    const thread = link?.threadId ? (await liveThreads([link.threadId])).get(link.threadId) : undefined;
-    if (!link || !thread) throw new Error("The chat that made this is gone. Ask in the channel instead.");
-    const busy = thread.hasPendingInteraction || !["idle", "error"].includes(thread.status);
-    if (busy && !change) return false;
+    if (!link) throw new Error("That task no longer exists.");
+    if (!link.threadId) throw new Error(`${link.taskKey ?? "That task"} has no chat yet. The user can try it again under Tasks.`);
+    const thread = (await liveThreads([link.threadId])).get(link.threadId);
+    if (!thread) throw new Error(`${link.taskKey ?? "That task"}'s chat is gone. Start a new task instead.`);
+    const waiting = thread.hasPendingInteraction;
+    const queued = waiting || !["idle", "error"].includes(thread.status);
+    if (queued && !change) return null;
+    let reopened = false;
     if (change) {
       const task = link.taskId ? await getTask(link.taskId) : null;
-      if (task && ["done", "canceled", "in_review"].includes(task.status)) {
+      if (!task) throw new Error("This task was deleted from the tracker.");
+      if (["done", "canceled", "in_review"].includes(task.status)) {
         await mutate("updateTask", { taskId: task.id, status: "in_progress", authorName: "You" });
         store.links.close(id, false);
+        reopened = true;
       }
     }
     await bb.sdk.threads.send({ threadId: thread.id, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
     changed();
-    return true;
+    return { queued, waiting, reopened };
   }
 
   /** Results go to the parent chat, so open tasks follow a channel to its new chat. */

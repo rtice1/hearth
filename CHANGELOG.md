@@ -4,6 +4,10 @@ What changed for people who use Hearth. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+### Added
+
+- Everything and a channel's chat can pass a change or more instructions to an existing task by its key, such as AB-12. The change goes to the task's own chat, and a finished or in-review task is reopened for it.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

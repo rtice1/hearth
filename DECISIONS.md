@@ -163,6 +163,14 @@ Choices and findings that differ from PLAN.md.
 - Links in old messages lead to the chat's current copy after an update.
 - A closed task takes a new result only if the user wrote in its chat after it was closed. Then it goes back to review.
 
+## Changing a task from its channel
+
+- A channel's chat can change only tasks of its own channel. Everything must name the channel, following the same rule as starting a task. The task is addressed by its key (such as AB-12), which `list_channels`, `channel_status` and bb's Tasks page show, and the lookup ignores case.
+- Helpers are not changed directly. A helper's result goes to the task it helps, so `change_task` tells the caller to change that task instead.
+- A change goes through the same `say` path as a Library file's change request: a running task queues it for after its current step, a task waiting on the user gets it queued behind that, and an in-review, done or canceled task is reopened to in progress. A task deleted from the tracker or with no chat fails with a clear message.
+- The tool says what happened (queued, waiting or reopened) and where the result will arrive, so the channel's reply to the user is true. Everything's instructions now use `change_task` for changes instead of only sending the user to the channel.
+- `BRIEFING` stays 9: the new tool in the tools list and the new instructions change each chat's fingerprint, so chats update themselves.
+
 ## Code reviews
 
 - Ported from the user's own Orca plugin, [orca-review](https://github.com/tim-mcdonald/orca-review): the prompts, the diff reading, the coverage count, and the GitHub and GitLab calls. The screens and the runner are new. Its folder is `review/`, and nothing in it knows bb.
