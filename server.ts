@@ -574,6 +574,13 @@ export default function plugin(bb: BbPluginApi) {
       return null;
     },
 
+    named_reviewers: async () => ({ reviewers: await reviews.named() }),
+
+    async save_named_reviewers({ reviewers }) {
+      await reviews.saveNamed(reviewers);
+      return null;
+    },
+
     review_settings: ({ id }) => reviews.settings(need(id).id),
 
     async suggest_checks({ id }) {

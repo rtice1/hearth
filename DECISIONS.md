@@ -206,6 +206,17 @@ Choices and findings that differ from PLAN.md.
 - Reviews Hearth opened by itself, with their copy of the code, are removed 7 days after the request was merged or closed. One the user opened stays.
 - Only the newest 100 open requests are watched. With more, one missing from the list is not taken for closed.
 
+## Finding history and named reviewers
+
+- **History is noted where a review is saved,** by comparing it with what was saved before, so nothing that changes a finding can forget to.
+- **A line is followed by its text:** in its file, in the file's new name, or in the only other file that has it. If two files have it, it is outdated rather than guessed. A line as short as a bracket is never looked for.
+- **Outdated is a mark and not a status.** The finding stays open and still goes to the agent, because code that changed is not code that was fixed. The reviewer's next verdict clears it.
+- **Named reviewers only add findings.** The main reviewer judges old ones, so a finding has one judge and goes on being checked when its reviewer is removed.
+- **They get only the changes in their files,** and in a new round they run only when something there is new.
+- **Two reviewers on the same line** give one card with both explanations when they share enough words. What a named reviewer says again in a later round is dropped. In a real trial three different problems sat on one line, so the line alone is not enough.
+- **One that fails is named** in the review, and the review goes on. Silence would read as "nothing found".
+- **They are the user's own and the same everywhere.** Rules of one repository belong in its `.reviewloop.md`, which only the main reviewer gets.
+
 ## Proof of done
 
 - **Who writes the checks:** the reviewer, from the task's own words, in the project's folder and not in the task's. It has not seen the work, so it cannot write checks that fit whatever was made. The agent never sees a way to change them.

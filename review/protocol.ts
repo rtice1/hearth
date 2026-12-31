@@ -89,6 +89,9 @@ export type Proof = {
   results: CheckResult[];
 };
 
+/** One thing that happened to a finding. */
+export type FindingEvent = { round: number; at: number; what: "found" | "sent" | "open" | "fixed" | "dismissed" | "reopened" | "moved"; note?: string };
+
 export type Finding = {
   id: string;
   severity: Severity;
@@ -101,6 +104,14 @@ export type Finding = {
   status: FindingStatus;
   /** What the reviewer said when it re-checked this finding. */
   note?: string;
+  /** The named reviewer that raised it. */
+  by?: string;
+  /** Named reviewers that raised the same problem. */
+  also?: string[];
+  /** Its line is gone or reads differently since, and nobody has judged it again. */
+  outdated?: boolean;
+  /** Oldest first. */
+  history?: FindingEvent[];
   /** Who raised it when not the reviewer: the person in the review tab, or a thread on the pull request. */
   source?: "you" | "pr";
   /** For a thread on the pull request: who wrote it, and its link. */
@@ -160,6 +171,8 @@ export type Review = {
   risk?: Risk;
   /** Mechanical coverage of the review input and output grouping. */
   coverage?: ReviewCoverage;
+  /** The named reviewers that read it too: how many findings each added, or why it could not. */
+  readers?: { name: string; found?: number; error?: string }[];
   /** What the reviewer thinks should be run or inspected before trusting the change. */
   verificationPlan?: VerificationStep[];
   /** The configured verification command's latest run for this review round. */

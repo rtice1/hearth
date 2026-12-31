@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { ago } from "./app-tasks";
 import type { AutoReviews as Auto, ChannelView, LinkedReview, ReviewView, rpcContract } from "./contract";
-import { coverageGaps, inlineOk, phaseOf, phaseText, postable, postPreview, prNoun } from "./review/guide";
+import { coverageGaps, inlineOk, phaseOf, phaseText, postable, postPreview, prNoun, type Named } from "./review/guide";
 import { plural, type Answer, type Finding, type Group, type Hunk, type Review, type ReviewEvent } from "./review/protocol";
 import { APPEAR, ChannelIcon, IconButton, messageOf, Problem, RightClick, Row, Rows, SectionLabel, Spinner, Switch, TOUCH } from "./ui";
 
@@ -23,6 +23,7 @@ const LEVEL = {
   warning: { name: "Warning", icon: "AlertTriangle", tone: "text-warning-text" },
   info: { name: "Note", icon: "Info", tone: "text-muted-foreground" },
 } as const;
+const EVENT = { found: "found", sent: "sent to the agent", open: "still open", fixed: "fixed", dismissed: "dismissed", reopened: "opened again", moved: "moved" } as const;
 const RISK = { low: "text-success-foreground", medium: "text-warning-text", high: "text-destructive-text", critical: "text-destructive-text" } as const;
 
 /** Runs one thing at a time and says how it went. */
@@ -169,7 +170,10 @@ function FindingCard({ finding: f, context, inline, check }: { finding: Finding;
         <p className={cn("break-words font-medium", settled && "text-muted-foreground")}>{words(f.title)}</p>
         <p className="break-all text-xs text-muted-foreground">
           <span className={settled ? undefined : tone}>{f.source === "you" ? "Your comment" : f.source === "pr" ? `Comment by ${f.author}` : name}</span>
+          {f.by && ` by ${f.by}`}
+          {!!f.also?.length && `, also by ${f.also.join(" and ")}`}
           {f.status === "fixing" && ", being fixed"}
+          {f.outdated && ", outdated: the code has changed since"}
           {f.posted && ", sent"}
           {!inline && (
             <>
@@ -184,6 +188,16 @@ function FindingCard({ finding: f, context, inline, check }: { finding: Finding;
         {!settled && !short && f.suggestion && <p className="whitespace-pre-wrap break-words"><span className="font-medium">Suggested fix:</span> {words(f.suggestion)}</p>}
         {!short && f.note && <p className="break-words text-muted-foreground">{words(f.note)}</p>}
         <Answers answers={about(doc, "findingId", f.id)} />
+        {!inline && (f.history?.length ?? 0) > 1 && (
+          <details>
+            <summary className="cursor-pointer text-xs text-muted-foreground max-md:pointer-coarse:py-3">History</summary>
+            <ol className="space-y-1 pt-1 text-xs text-muted-foreground">
+              {f.history!.map((e, i) => (
+                <li key={i} className="break-words">Round {e.round}: {EVENT[e.what]}{e.note && <>. {words(e.note)}</>}</li>
+              ))}
+            </ol>
+          </details>
+        )}
         {box === key ? (
           <WriteBox label="Ask about this finding" send={(question) => run(rpc.call("ask_reviewer", { id, question, finding: f.id, hunk: null }))} onDone={() => setBox(null)} />
         ) : (
@@ -286,6 +300,13 @@ export function Verdict({ review: { doc, busy, progress } }: { review: ReviewVie
         </p>
       )}
       {doc?.summary && <p className="break-words">{words(doc.summary)}</p>}
+      {!!doc?.readers?.length && (
+        <p className="break-words text-xs text-muted-foreground">
+          Also read by {doc.readers.map((r, i) => (
+            <Fragment key={r.name}>{i > 0 && ", "}{r.name} {r.error ? <span className="text-warning-text">(failed: {r.error})</span> : `(${r.found ? plural(r.found, "finding") : "nothing found"})`}</Fragment>
+          ))}
+        </p>
+      )}
       {doc?.state === "ready" && gaps.length > 0 && <p className="text-warning-text">Partial review: {gaps.join(", ")}.</p>}
       {check && (
         <details className="rounded-lg bg-foreground/5 px-3 py-2">
@@ -606,6 +627,78 @@ function AutoReviews({ openLink, children }: { openLink: (url: string) => void; 
   );
 }
 
+const STARTERS: Named[] = [
+  { name: "Security", paths: "", on: true, rules: "Look for: input that reaches a query, a command, a file path or a page without being checked; missing sign-in or permission checks; secrets in code or logs; weak or home-made encryption. Say who could use it, and how." },
+  { name: "Database", paths: "*.sql, migrations/, **/migrations/**", on: true, rules: "Look for: changes that lose data or cannot be undone; locks on big tables; a column that code still in use needs; missing indexes for new queries; a migration that fails when it runs twice." },
+];
+/** Reviewers with a name and rules of their own. Each reads its files beside the main one. */
+function NamedReviewers() {
+  const rpc = useRpc<typeof rpcContract>();
+  const [saved, setSaved] = useState<Named[] | null>(null);
+  /** Which one is being written. One past the end is a new one. */
+  const [editing, setEditing] = useState<{ at: number; value: Named } | null>(null);
+  const load = useCallback(() => void rpc.call("named_reviewers", null).then(({ reviewers }) => setSaved(reviewers), () => {}), [rpc]);
+  useEffect(load, [load]);
+  const { pending, error, run } = useAction(load);
+  if (!saved) return null;
+  const save = (reviewers: Named[]) => void run(rpc.call("save_named_reviewers", { reviewers })).then((done) => done && setEditing(null));
+  const on = saved.filter((r) => r.on).length;
+  const change = (part: Partial<Named>) => setEditing((now) => now && { ...now, value: { ...now.value, ...part } });
+  return (
+    <details className={CARD}>
+      <summary className={FOLD}>
+        <Icon name="Eye" className="size-4 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 flex-1 truncate font-medium">Named reviewers</span>
+        <span className="shrink-0 text-xs text-muted-foreground">{on ? `${on} on` : "None"}</span>
+      </summary>
+      <div className="space-y-3 px-3 pb-3">
+        <p className="text-xs text-muted-foreground">Each looks only for what its own rules say, in the files you choose, beside the main reviewer. Each is one more run of your agent for every review that changes those files.</p>
+        {saved.length > 0 && (
+          <Rows>
+            {saved.map((r, i) => (
+              <div key={r.name} className="flex items-center gap-2">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{r.name}</span>
+                  <span className="block truncate text-xs text-muted-foreground">{r.paths || "All files"}</span>
+                </span>
+                <Button size="sm" variant="ghost" className={PILL} aria-label={`Edit ${r.name}`} onClick={() => setEditing({ at: i, value: r })}>Edit</Button>
+                <Switch label={`Use ${r.name}`} checked={r.on} onChange={(next) => save(saved.map((each, at) => (at === i ? { ...each, on: next } : each)))} />
+              </div>
+            ))}
+          </Rows>
+        )}
+        {editing ? (
+          <form
+            className="space-y-2 rounded-lg bg-foreground/5 p-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              save(editing.at < saved.length ? saved.map((each, at) => (at === editing.at ? editing.value : each)) : [...saved, editing.value]);
+            }}
+          >
+            <Input aria-label="Name of the reviewer" placeholder="Name" required maxLength={40} className={TOUCH} value={editing.value.name} onChange={(e) => change({ name: e.target.value })} />
+            <Textarea aria-label="Rules of the reviewer" placeholder="What it looks for" required rows={5} maxLength={4000} value={editing.value.rules} onChange={(e) => change({ rules: e.target.value })} />
+            <Input aria-label="Files it reads" placeholder="All files, or for example *.sql, src/api/" maxLength={500} className={cn("font-mono", TOUCH)} value={editing.value.paths} onChange={(e) => change({ paths: e.target.value })} />
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit" size="sm" className={PILL} disabled={pending}>Save</Button>
+              <Button type="button" size="sm" variant="ghost" className={PILL} onClick={() => setEditing(null)}>Cancel</Button>
+              {editing.at < saved.length && <Button type="button" size="sm" variant="ghost" className={cn(PILL, "text-destructive-text")} disabled={pending} onClick={() => save(saved.filter((_, at) => at !== editing.at))}>Remove</Button>}
+            </div>
+          </form>
+        ) : (
+          saved.length < 4 && (
+            <div className="flex flex-wrap gap-2">
+              {[...STARTERS.filter((s) => !saved.some((r) => r.name === s.name)), null].map((s) => (
+                <Button key={s?.name ?? ""} size="sm" variant="outline" className={PILL} onClick={() => setEditing({ at: saved.length, value: s ?? { name: "", rules: "", paths: "", on: true } })}>{s ? `Add ${s.name}` : "Write your own"}</Button>
+              ))}
+            </div>
+          )
+        )}
+        {error && <Problem>{error}</Problem>}
+      </div>
+    </details>
+  );
+}
+
 /** Reviews of requests that belong to no task, opened by their link or by themselves. */
 export function ReviewsPage({ open }: { open: (subPath: string) => void }) {
   const rpc = useRpc<typeof rpcContract>();
@@ -641,6 +734,7 @@ export function ReviewsPage({ open }: { open: (subPath: string) => void }) {
       </form>
       {problem && <Problem>{problem}</Problem>}
       <AutoReviews openLink={openLink}>
+        <NamedReviewers />
         {!reviews ? (
           !problem && <ListLoadingPlaceholder label="Loading reviews" />
         ) : reviews.length === 0 ? (

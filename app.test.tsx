@@ -28,7 +28,8 @@ const reviewDoc = {
   branch: "bb/fix", base: "main", baseSha: "s0", headSha: "s1", headNow: "s1", dirty: false, pr: pull, state: "ready", startedAt: 1, round: 1, summary: "Adds numbers.",
   files: [{ path: "a.ts", status: "modified", adds: 1, dels: 1, hunks: ["h1"] }, { path: "x.lock", status: "modified", adds: 9, dels: 9, hunks: [], skipped: "lockfile" }],
   hunks: [{ id: "h1", file: "a.ts", oldStart: 1, newStart: 1, lines: ["-const a = 1;", "+const a = 2;"] }],
-  groups: [{ title: "The sum", explanation: "Look here", hunks: ["h1"] }], findings: [finding("Big", "bug"), finding("Small", "info")], nextFinding: 3,
+  groups: [{ title: "The sum", explanation: "Look here", hunks: ["h1"] }], findings: [{ ...finding("Big", "bug"), by: "Security", history: [{ round: 1, at: 1, what: "found" }, { round: 2, at: 2, what: "moved", note: "b.ts:4 -> a.ts:1" }] }, finding("Small", "info")], nextFinding: 3,
+  readers: [{ name: "Security", found: 1 }, { name: "Speed", error: "Out of credit" }],
 };
 let coding = false;
 /** What the review of a task says about its checks. */
@@ -77,6 +78,8 @@ const render = (subPath: string, save?: (input: any) => unknown, component = app
       review: ({ since }: { since: number }) => ({ updatedAt: 5, doc: since === 5 ? null : { ...reviewDoc, ...(proving.proof ? { proof: proving.proof } : {}) }, busy: false, progress: null, url: null, checks: proving.checks ?? null, drafting: false }),
       refresh_review: () => null,
       review_settings: () => ({ reviewer: null, check: "npm test", prove: false }),
+      named_reviewers: () => ({ reviewers: [{ name: "Style", rules: "Short names", paths: "src/", on: true }] }),
+      save_named_reviewers: (input: unknown) => (actions.push(input), null),
       suggest_checks: (input: unknown) => (actions.push(input), null),
       save_checks: (input: unknown) => (actions.push(input), null),
       check_picture: () => "data:image/png;base64,AAAA",
@@ -467,6 +470,24 @@ test("a repository is switched on for automatic reviews, and what was left alone
   const sidebar = renderSidebar("");
   await sidebar.findByRole("img", { name: "1 new review" });
   sidebar.lifecycle.unmount();
+});
+
+test("a named reviewer is added from a starter, and a finding says who raised it and what happened to it", async () => {
+  const list = render("reviews");
+  fireEvent.click(await list.findByText("Named reviewers"));
+  fireEvent.click(list.getByRole("button", { name: "Add Security" }));
+  fireEvent.change(list.getByLabelText("Files it reads"), { target: { value: "api/" } });
+  fireEvent.click(list.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(actions.at(-1)).toMatchObject({ reviewers: [{ name: "Style" }, { name: "Security", paths: "api/", on: true }] }));
+  fireEvent.click(list.getByRole("switch", { name: "Use Style" }));
+  await waitFor(() => expect(actions.at(-1)).toMatchObject({ reviewers: [{ name: "Style", on: false }] }));
+  list.lifecycle.unmount();
+
+  const page = render("review/v1");
+  await page.findByText("Round 2: moved. b.ts:4 -> a.ts:1");
+  expect(page.getAllByText(/by Security/).length).toBeGreaterThan(0);
+  expect(page.getByText(/failed: Out of credit/)).toBeTruthy();
+  page.lifecycle.unmount();
 });
 
 test("helpers sit under their task, and only a question from one is for the user", async () => {

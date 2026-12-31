@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { createCode } from "./code";
-import { checksSchema, type Checks, type LinkedReview, type ReviewView } from "./contract";
+import { checksSchema, namedSchema, type Checks, type LinkedReview, type ReviewView } from "./contract";
 import { message } from "./lib/message";
 import { parseDiff } from "./review/diff";
 import { headRef, isPullLink, loadPr, postReview, repoOf } from "./review/forge";
@@ -18,6 +18,7 @@ import type { Store, TaskLink } from "./store";
 import type { createTasks, LiveThreads } from "./tasks";
 
 const REVIEWER = "reviewer";
+const NAMED = "named-reviewers";
 const reviewerSchema = z.object({ providerId: z.string(), model: z.string(), effort: z.string() });
 const checkKey = (channelId: string) => `check:${channelId}`;
 const proveKey = (channelId: string) => `prove:${channelId}`;
@@ -61,7 +62,7 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
   function update(id: string, change: (doc: Review) => Review): Review | null {
     const doc = disposed ? null : docOf(id);
     if (!doc) return null;
-    const next = change(doc);
+    const next = guide.track(doc, change(doc));
     if (next !== doc) {
       store.reviews.save(id, next);
       changed();
@@ -355,7 +356,7 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
       files,
       hunks,
       groups: [],
-      findings: files.length ? (carried?.findings ?? []) : [],
+      findings: files.length && carried ? guide.relocate(carried.findings, carried.hunks, { files, hunks }) : [],
       coverage: guide.coverageOf({ files, hunks }, lastHunks, guide.MAX_REVIEW_CALLS),
       ...(command && files.length ? { verification: { round, command, status: "running" as const, startedAt: now } } : {}),
       ...(proves && files.length ? { proof: { state: "running" as const, startedAt: now, results: [] } } : {}),
@@ -365,7 +366,7 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
     };
     // Threads that could not be read must not look resolved.
     const started = found?.threads ? guide.mergeThreads(fresh, found.threads) : fresh;
-    store.reviews.save(id, started);
+    store.reviews.save(id, guide.track(carried, started));
     // One after the other, because both may build the same project.
     const check = (started.verification ? verify(id, subject.folder, started.verification) : Promise.resolve()).then(() => (started.proof ? proveWork(id, subject.folder, now) : undefined));
     const read = async () => {
@@ -379,13 +380,38 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
         const parts = guide.reviewParts(started, lastHunks, guide.MAX_REVIEW_CALLS);
         const ask = (prompt: string) => askReviewer(subject.folder, prompt, reviewer);
         const promptFor = (part: number) => guide.reviewPrompt(started, instructions, lastHunks, memory, guide.MAX_REVIEW_CALLS, part);
+        const extra = readNamed(started, lastHunks, memory, ask);
+        // Told below, unless the main reviewer fails first.
+        extra.catch(() => {});
         const finish = parts.length > 1 ? await readParts(id, started, parts, promptFor, ask) : await ask(promptFor(0)).then((reply) => (doc: Review) => guide.applyReply(doc, reply));
-        update(id, (doc) => ({ ...finish(doc), state: "ready", finishedAt: Date.now() }));
+        const add = await extra;
+        update(id, (doc) => ({ ...add(finish(doc)), state: "ready", finishedAt: Date.now() }));
       } catch (error) {
         update(id, (doc) => ({ ...doc, state: "error", error: message(error), finishedAt: Date.now(), findings: reopened(doc) }));
       }
     };
     return { read, check };
+  }
+
+  const named = async () => z.array(namedSchema).catch([]).parse((await bb.storage.kv.get(NAMED)) ?? []);
+  /** The named reviewers read their files beside the main one. One that fails is named and does not fail the review. */
+  async function readNamed(started: Review, lastHunks: Review["hunks"] | undefined, memory: readonly guide.DismissedPattern[], ask: (prompt: string) => Promise<string>) {
+    const read = await Promise.all(
+      (await named()).flatMap((each) => {
+        const prompt = each.on ? guide.namedPrompt(started, each, lastHunks, memory) : null;
+        return prompt ? [ask(prompt).then((reply) => ({ name: each.name, reply }), (error) => ({ name: each.name, error: message(error) }))] : [];
+      }),
+    );
+    return (doc: Review) =>
+      read.reduce((now, each) => {
+        const failed = (error: string) => ({ ...now, readers: [...(now.readers ?? []), { name: each.name, error }] });
+        if ("error" in each) return failed(each.error);
+        try {
+          return guide.addNamed(now, each.name, each.reply);
+        } catch (error) {
+          return failed(message(error));
+        }
+      }, doc);
   }
 
   /** A change too big for one prompt is read in parts, two at a time. What a failed part had is counted as not reviewed. */
@@ -743,6 +769,12 @@ export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<t
         updatedAt,
       })),
     settings: async (channelId: string) => ({ reviewer: await setting(), check: await checkOf(channelId), prove: await proving(channelId) }),
+    named,
+    async saveNamed(reviewers: guide.Named[]) {
+      const names = reviewers.map((r) => r.name.toLowerCase());
+      if (new Set(names).size < names.length) throw new Error("Give each reviewer its own name.");
+      await bb.storage.kv.set(NAMED, reviewers);
+    },
     setProve: (channelId: string, on: boolean) => bb.storage.kv.set(proveKey(channelId), on),
     async setReviewer(choice: { providerId: string; model: string } | null) {
       if (!choice) return bb.storage.kv.delete(REVIEWER);
