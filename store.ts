@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { PERSONAL_PROJECT, type Channel, type Finding, type Settings } from "./contract";
+import { PERSONAL_PROJECT, type Channel, type Settings } from "./contract";
+import type { DismissedPattern } from "./review/guide";
+import type { Review } from "./review/protocol";
 
 // Append-only: bb rejects edits to statements that have already run.
 /** Only add at the end: each install remembers how many it has run. */
@@ -132,6 +134,21 @@ export const MIGRATIONS = [
   `ALTER TABLE channels ADD COLUMN brief TEXT`,
   // Where a chat went on after an update, for links to the old copy.
   `CREATE TABLE chat_copies (old_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL)`,
+  // Reviews of a task's changes (its id is the task's) or of a request opened by its link. "doc" is the whole review as JSON.
+  // The older table "reviews" is only read, for links to old review chats.
+  `CREATE TABLE change_reviews (
+    id TEXT PRIMARY KEY,
+    url TEXT UNIQUE,
+    repo TEXT,
+    folder TEXT,
+    doc TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  // Findings the user dismissed, so later reviews of the same repository leave them out.
+  `CREATE TABLE dismissed_findings (repo TEXT PRIMARY KEY, patterns TEXT NOT NULL)`,
+  // How far shipping a task has come: 0 not asked for, 1 reviewing and fixing, 2 opening the request, 3 watching it.
+  `ALTER TABLE task_links ADD COLUMN ship INTEGER NOT NULL DEFAULT 0`,
 ];
 
 /** Raise this when a tool's own description or inputs change. Other changes to what a chat is told are noticed by themselves. */
@@ -139,7 +156,7 @@ export const BRIEFING = 9;
 
 const LINK_COLUMNS = `id, request_key AS requestKey, channel_id AS channelId, origin_thread_id AS originThreadId,
   parent_id AS parentId, title, instructions, done_when AS doneWhen, task_id AS taskId, task_key AS taskKey, thread_id AS threadId,
-  ready, summary, decisions, files, worktree, autofix, fix_tries AS fixTries, fix_seen AS fixSeen, fix_note AS fixNote, last_error AS lastError, created_at AS createdAt, closed_at IS NOT NULL AS closed`;
+  ready, summary, decisions, files, worktree, autofix, fix_tries AS fixTries, fix_seen AS fixSeen, fix_note AS fixNote, ship, last_error AS lastError, created_at AS createdAt, closed_at IS NOT NULL AS closed`;
 const LINK_FIELDS = {
   requestKey: "request_key",
   originThreadId: "origin_thread_id",
@@ -155,6 +172,7 @@ const LINK_FIELDS = {
   fixTries: "fix_tries",
   fixSeen: "fix_seen",
   fixNote: "fix_note",
+  ship: "ship",
   lastError: "last_error",
 } as const;
 
@@ -184,6 +202,7 @@ export type TaskLink = {
   /** JSON list of what auto-fix already answered. */
   fixSeen: string;
   fixNote: string | null;
+  ship: number;
   lastError: string | null;
   createdAt: number;
   closed: boolean;
@@ -289,6 +308,7 @@ export function openStore(storage: BbPluginApi["storage"]) {
     byTask: (taskId: string) => linksWhere("WHERE task_id = ?", taskId)[0],
     byThread: (threadId: string) => linksWhere("WHERE thread_id = ?", threadId)[0],
     helpersOf: (id: string) => linksWhere("WHERE parent_id = ? ORDER BY created_at", id),
+    shipping: () => linksWhere("WHERE ship IN (1, 2) AND thread_id IS NOT NULL AND closed_at IS NULL"),
     autofixing: () => linksWhere("WHERE autofix = 1 AND worktree = 1 AND thread_id IS NOT NULL AND closed_at IS NULL"),
     unready: () => linksWhere("WHERE ready = 0"),
     openFrom: (threadId: string) => linksWhere("WHERE origin_thread_id = ? AND closed_at IS NULL", threadId),
@@ -429,25 +449,30 @@ export function openStore(storage: BbPluginApi["storage"]) {
         .run(channelId, id, on ? 1 : 0),
   };
 
-  type Review = { id: string; linkId: string; threadId: string | null; state: "running" | "done"; findings: Finding[]; createdAt: number };
-  const reviewWhere = (rest: string, value: string): Review | undefined => {
-    const row = db
-      .prepare<[string], Omit<Review, "findings"> & { findings: string }>(
-        `SELECT id, link_id AS linkId, thread_id AS threadId, state, findings, created_at AS createdAt FROM reviews ${rest}`,
-      )
-      .get(value);
-    return row && { ...row, findings: JSON.parse(row.findings) as Finding[] };
-  };
+  type Saved = { id: string; url: string | null; repo: string | null; folder: string | null; doc: Review | null; updatedAt: number };
+  const changeWhere = (rest: string, ...values: string[]) =>
+    db
+      .prepare<string[], Omit<Saved, "doc"> & { doc: string | null }>(`SELECT id, url, repo, folder, doc, updated_at AS updatedAt FROM change_reviews ${rest}`)
+      .all(...values)
+      .map((row): Saved => ({ ...row, doc: row.doc === null ? null : (JSON.parse(row.doc) as Review) }));
   const reviews = {
-    get: (id: string) => reviewWhere("WHERE id = ?", id),
-    byThread: (threadId: string) => reviewWhere("WHERE thread_id = ?", threadId),
-    latest: (linkId: string) => reviewWhere("WHERE link_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", linkId),
-    create: (id: string, linkId: string) =>
-      db.prepare("INSERT INTO reviews (id, link_id, state, created_at) VALUES (?, ?, 'running', ?)").run(id, linkId, Date.now()),
-    started: (id: string, threadId: string) => db.prepare("UPDATE reviews SET thread_id = ? WHERE id = ?").run(threadId, id),
-    report: (id: string, findings: Finding[]) =>
-      db.prepare("UPDATE reviews SET state = 'done', findings = ? WHERE id = ?").run(JSON.stringify(findings), id),
-    remove: (id: string) => db.prepare("DELETE FROM reviews WHERE id = ?").run(id),
+    /** The task a review chat of an earlier version belonged to. */
+    taskOfChat: (threadId: string) => db.prepare<[string], string>("SELECT link_id FROM reviews WHERE thread_id = ?").pluck().get(threadId),
+    get: (id: string) => changeWhere("WHERE id = ?", id)[0],
+    byUrl: (url: string) => changeWhere("WHERE url = ?", url)[0],
+    /** Reviews opened by a link, newest first. */
+    linked: () => changeWhere("WHERE url IS NOT NULL ORDER BY created_at DESC"),
+    unfinished: () => changeWhere("WHERE doc IS NOT NULL").filter(({ doc }) => doc?.state === "reviewing" || doc?.fix || doc?.verification?.status === "running" || doc?.answers?.some((a) => !a.answer && !a.error)),
+    add: (id: string, url: string, repo: string, folder: string) =>
+      db.prepare("INSERT INTO change_reviews (id, url, repo, folder, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, url, repo, folder, Date.now(), Date.now()),
+    save: (id: string, doc: Review) =>
+      db
+        .prepare("INSERT INTO change_reviews (id, doc, created_at, updated_at) VALUES (@id, @doc, @now, @now) ON CONFLICT (id) DO UPDATE SET doc = excluded.doc, updated_at = max(updated_at + 1, excluded.updated_at)")
+        .run({ id, doc: JSON.stringify(doc), now: Date.now() }),
+    remove: (id: string) => db.prepare("DELETE FROM change_reviews WHERE id = ?").run(id),
+    dismissed: (repo: string) => JSON.parse(db.prepare<[string], string>("SELECT patterns FROM dismissed_findings WHERE repo = ?").pluck().get(repo) ?? "[]") as DismissedPattern[],
+    setDismissed: (repo: string, patterns: DismissedPattern[]) =>
+      db.prepare("INSERT INTO dismissed_findings (repo, patterns) VALUES (?, ?) ON CONFLICT DO UPDATE SET patterns = excluded.patterns").run(repo, JSON.stringify(patterns)),
   };
 
   return {
@@ -573,6 +598,8 @@ export function openStore(storage: BbPluginApi["storage"]) {
       db
         .prepare("UPDATE channels SET archived_at = ? WHERE id = ? AND kind = 'channel'")
         .run(archived ? Date.now() : null, id),
+    /** Where the database is. Hearth's other files go beside it. */
+    file: db.name,
     /** Every chat a channel had: its own, the copies made of them, its tasks' and their reviews'. */
     chatsOf: (id: string) =>
       db
@@ -587,6 +614,7 @@ export function openStore(storage: BbPluginApi["storage"]) {
     remove: db.transaction((id: string) => {
       db.prepare("DELETE FROM chat_copies WHERE thread_id IN (SELECT thread_id FROM channel_threads WHERE channel_id = ?)").run(id);
       db.prepare("DELETE FROM reviews WHERE link_id IN (SELECT id FROM task_links WHERE channel_id = ?)").run(id);
+      db.prepare("DELETE FROM change_reviews WHERE id IN (SELECT id FROM task_links WHERE channel_id = ?)").run(id);
       for (const table of ["memories", "channel_connectors", "library", "task_links", "channel_threads"])
         db.prepare(`DELETE FROM ${table} WHERE channel_id = ?`).run(id);
       db.prepare("DELETE FROM channels WHERE id = ? AND kind = 'channel'").run(id);

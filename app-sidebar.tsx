@@ -202,7 +202,7 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
   if (!channels) return error ? <Problem>{error}</Problem> : <ListLoadingPlaceholder label="Loading channels" />;
 
   const known = channels.some((c) => c.id === id);
-  const selectedId = known || [NEW, "import", "chat", "tasks", "task", "library", "item", "search"].includes(id) ? id : "everything";
+  const selectedId = known || [NEW, "import", "chat", "tasks", "task", "reviews", "review", "library", "item", "search"].includes(id) ? id : "everything";
   const count = (tasks: typeof waiting) => (
     <Count value={tasks.length} label={(n) => `${n} ${n === 1 ? "task" : "tasks"} waiting for you`} />
   );
@@ -327,6 +327,10 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
         <Icon name="ListTodo" className="size-6 shrink-0 p-1 text-muted-foreground" />
         <span className="flex-1">All tasks</span>
         {count(waiting)}
+      </Row>
+      <Row active={selectedId === "reviews" || selectedId === "review"} onClick={() => open("reviews")}>
+        <Icon name="GitPullRequest" className="size-6 shrink-0 p-1 text-muted-foreground" />
+        <span className="flex-1">Reviews</span>
       </Row>
       <Row active={selectedId === "library" || selectedId === "item"} onClick={() => open("library")}>
         <Icon name="Folder" className="size-6 shrink-0 p-1 text-muted-foreground" />

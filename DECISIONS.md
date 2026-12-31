@@ -109,11 +109,11 @@ Choices and findings that differ from PLAN.md.
 ## Phase 9
 
 - In a git project each task gets its own worktree and branch, so tasks do not touch each other's files or main. Other tasks keep sharing their channel's folder. bb needs the machine named for this.
-- When agents push: after the user presses "Open pull request", asks for it in the chat, sends picked review findings while a pull request is open, or has Auto-fix on. Auto-fix then pushes by itself, without asking each time. These limits are instructions to the agent, not a technical block.
-- Merging is only done by the user's own button, through bb's pull request plugin. Agents are told never to merge.
+- When agents push: after the user presses "Ship" or "Open", asks for it in the chat, sends picked findings while a request is open, or has Auto-fix on. Auto-fix then pushes by itself, without asking each time.
+- Merging is only done by the user's own button, through `gh` or `glab`. Agents are told never to merge.
 - Auto-fix is off for every task at first. It looks every 2 minutes, answers each failure or comment once, and stops after 3 tries or a merge. It waits during quiet hours and "Pause all". Only comments from owners, members and collaborators of the repository count, because a stranger's comment could steer an agent that pushes code.
-- A review is done by a second agent in the same folder. It is told to change nothing. Its findings go to the first agent only when the user picks them.
-- Pull requests use bb's pull request plugin and the `gh` tool, so they work with GitHub only.
+- Reviews were chats of a second agent in the same folder at first. See "Code reviews" for what replaced them.
+- Pull requests used bb's pull request plugin at first, which knows only GitHub. Now see "Code reviews".
 
 ## Phase 10
 
@@ -162,6 +162,21 @@ Choices and findings that differ from PLAN.md.
 - If the channel has no chat, the result comes to Everything, so it is not lost. Tasks that already ran before this change also still report to Everything.
 - Links in old messages lead to the chat's current copy after an update.
 - A closed task takes a new result only if the user wrote in its chat after it was closed. Then it goes back to review.
+
+## Code reviews
+
+- Ported from the user's own Orca plugin, [orca-review](https://github.com/tim-mcdonald/orca-review): the prompts, the diff reading, the coverage count, and the GitHub and GitLab calls. The screens and the runner are new. Its folder is `review/`, and nothing in it knows bb.
+- The reviewer is Claude or Pi, started beside bb and not as a chat, because bb has no read-only chats. It cannot edit files or run commands. Files that look like they hold secrets are kept from it.
+- The reviewer is the one set in Everything's settings, else the channel's own agent. A second model can see what the first one missed.
+- The diff is split into at most 4 prompts. What was not read is counted by Hearth and shown as "Partial review", not left to the reviewer to admit.
+- `.reviewloop.md` in the repository adds rules for the reviewer. It is read from the base branch, so a change cannot rewrite the rules it is judged by.
+- Only the user's own tasks have a check command and an agent that fixes. For a request opened by its link, its code is never run.
+- A pasted link needs its repository as a project in bb. Its code is checked out in Hearth's data folder, as a separate git worktree. Removing the review removes that copy.
+- Findings, comments and code can hold text meant to mislead an agent. They are passed on between random tags, as data. Comments of others on a request are sent to an agent only when the user picks them, or by Auto-fix when their author may already change the repository.
+- Ship is a loop in Hearth, not an instruction to an agent: review, fix, review again, at most 3 rounds, then open the request and turn on Auto-fix. It stops and says why when the agent changes nothing, a review fails or rounds run out. It never merges.
+- Dismissed findings are remembered per repository on this machine, so later reviews leave them out.
+- The guide draws the diff itself, because bb's diff takes no clicks on lines. Its colors are simple, line by line. The Files tab still uses bb's diff.
+- Nothing is written on GitHub or GitLab before the user presses a button that says so.
 
 ## Releases
 

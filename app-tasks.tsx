@@ -396,6 +396,7 @@ export function TaskPage({ task, helpers, open, onBack, extra, beside, refetch }
             </DropdownMenuContent>
           </DropdownMenu>
         )}
+        {task.code && <IconButton icon="Maximize2" label="Open changes on their own page" onClick={() => open(`review/${task.id}`)} />}
         {extra}
       </header>
       {(problem || (failed && !isClosed(task))) && (
@@ -426,7 +427,7 @@ export function TaskPage({ task, helpers, open, onBack, extra, beside, refetch }
       )}
       {part === "Chat" && <Details task={task} />}
       {part === "Changes" && task.code ? (
-        <div className={cn("flex min-h-0 flex-1 flex-col", beside && "@4xl:hidden")}><Changes task={task} /></div>
+        <div className={cn("flex min-h-0 flex-1 flex-col", beside && "@4xl:hidden")}><Changes id={task.id} task={task} /></div>
       ) : null}
       {task.threadId ? (
         // Kept while the changes show, so the chat does not lose its place.

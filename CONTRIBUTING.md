@@ -60,7 +60,7 @@ CI runs all four. It cannot check how agents behave, so do that by hand in your 
 - **Database:** add changes at the end of `MIGRATIONS` in `store.ts`. Never edit or reorder the ones there, because they already ran for others. A test holds a hash of the released ones. Raise its two numbers in the pull request that makes a release.
 - **Agents' instructions:** chats notice changed instructions by themselves. Raise `BRIEFING` in `store.ts` only when a tool's own description or inputs change.
 - **The plugin's id stays `channels`.** bb stores everyone's data under it.
-- **`app.tsx` and the other screens** import only types from `contract.ts`.
+- **`app.tsx` and the other screens** import only types from `contract.ts`. Values they need from a review come from `review/guide.ts` and `review/protocol.ts`, which use nothing from Node or bb.
 - **What the build does not bundle goes in `dependencies`.** An install from GitHub leaves out `devDependencies`. `bb plugin doctor` finds this.
 - **No code copied** from OpenDuet or other projects. Ideas are fine. The components from bb are the exception, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) has their notice.
 

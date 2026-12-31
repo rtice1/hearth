@@ -220,7 +220,7 @@ The channel list, morning brief and automatic pull request fixes named above hav
 4. **Clean up hidden copies.** Each update of a Claude chat's instructions leaves the old copy hidden in bb, and nothing removes it. Deleting chats needs my approval first.
 
 **Never tried for real**
-- Opening or merging a pull request from Hearth, Auto-fix pushing a fix, "Fix selected" with real review findings
+- Opening or merging a pull or merge request from Hearth, Auto-fix pushing a fix, sending a review to GitHub or GitLab
 - Signing in to a connector
 - Whether alerts arrive, and the daily brief over several days
 - Anything on a real iPhone

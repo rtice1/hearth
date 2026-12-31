@@ -8,6 +8,7 @@ import { createConnectors } from "./connectors";
 import { listSessions, readSession } from "./sessions";
 import { BRIEFING, openStore } from "./store";
 import { createSchedules } from "./schedules";
+import { createReviews } from "./review";
 import { createSummaries } from "./summaries";
 import { createTasks, CODE_INSTRUCTIONS, environmentFor, HELPER_INSTRUCTIONS, LEAD_INSTRUCTIONS, TASK_INSTRUCTIONS } from "./tasks";
 import { registerChannelTools, same } from "./tools";
@@ -116,8 +117,8 @@ export default function plugin(bb: BbPluginApi) {
         skills: [],
         instructions: [TASK_INSTRUCTIONS, link.parentId ? HELPER_INSTRUCTIONS : LEAD_INSTRUCTIONS, link.worktree && CODE_INSTRUCTIONS, remembered(link.channelId)].filter(Boolean).join("\n"),
       };
-    const review = store.reviews.get(String(pluginMetadata.reviewId));
-    if (review && (review.threadId === null || review.threadId === thread.id)) return { tools: ["report_findings"], skills: [] };
+    // A review chat of an earlier version. Its tool is gone.
+    if (pluginMetadata.reviewId) return { tools: [], skills: [] };
     const channel = store.get(String(pluginMetadata.channelId));
     if (!channel) return { tools: [], skills: [] };
     // A replacement thread starts before its settings are saved.
@@ -336,9 +337,10 @@ export default function plugin(bb: BbPluginApi) {
   const tasks = createTasks(bb, store, liveThreads, connectors.apply);
   const schedules = createSchedules(bb, store, tasks);
   const library = createLibrary(bb, store);
-  const code = createCode(bb, store, tasks, liveThreads, schedules.settings, connectors.apply);
+  const code = createCode(bb, store, tasks, liveThreads, schedules.settings);
+  const reviews = createReviews(bb, store, tasks, code, liveThreads);
   const summaries = createSummaries(bb, store, nextReply);
-  registerChannelTools(bb, { store, save, tasks, schedules, library, code, remember, noting, status: async (channels) => {
+  registerChannelTools(bb, { store, save, tasks, schedules, library, remember, noting, status: async (channels) => {
     const live = await liveChats(channels);
     return channels.map((channel) => statusOf(channel, live.get(channel.threadId ?? "")));
   } });
@@ -489,15 +491,65 @@ export default function plugin(bb: BbPluginApi) {
       return null;
     },
 
-    merge_pull: ({ id, method }) => code.merge(id, method),
+    merge_pull: ({ id, method, head }) => code.merge(id, method, head),
 
     async start_review({ id }) {
-      await code.review(id);
+      await reviews.run(id);
       return null;
     },
 
     async fix_findings({ id, findings }) {
-      await code.fix(id, findings);
+      await reviews.fix(id, findings ?? undefined);
+      return null;
+    },
+
+    review: ({ id, since }) => reviews.view(id, since),
+
+    async ship({ id, on }) {
+      await reviews.ship(id, on);
+      return null;
+    },
+
+    async refresh_review({ id }) {
+      await reviews.refresh(id);
+      return null;
+    },
+
+    async set_finding({ id, finding, status }) {
+      await reviews.setStatus(id, finding, status);
+      return null;
+    },
+
+    comment_line({ id, hunk, line, text }) {
+      reviews.comment(id, hunk, line, text);
+      return null;
+    },
+
+    async ask_reviewer({ id, question, finding, hunk }) {
+      await reviews.ask(id, question, { ...(finding ? { findingId: finding } : {}), ...(hunk ? { hunkId: hunk } : {}) });
+      return null;
+    },
+
+    submit_review: ({ id, event, body, findings }) => reviews.submit(id, event, body, findings),
+
+    linked_reviews: () => ({ reviews: reviews.linked() }),
+
+    open_link: async ({ url }) => ({ id: await reviews.openLink(url) }),
+
+    async remove_review({ id }) {
+      await reviews.removeLinked(id);
+      return null;
+    },
+
+    review_settings: ({ id }) => reviews.settings(need(id).id),
+
+    async set_reviewer({ reviewer }) {
+      await reviews.setReviewer(reviewer);
+      return null;
+    },
+
+    async set_check({ id, command }) {
+      await reviews.setCheck(need(id).id, command);
       return null;
     },
 
@@ -539,7 +591,7 @@ export default function plugin(bb: BbPluginApi) {
       const chat = store.latestCopy(threadId);
       const channel = store.get(store.channelOfChat(chat) ?? "");
       if (channel) return { to: channel.threadId === chat ? channel.id : null, title: `${channel.name}, past chat`, channelId: channel.id };
-      const reviewed = store.links.get(store.reviews.byThread(threadId)?.linkId ?? "");
+      const reviewed = store.links.get(store.reviews.taskOfChat(threadId) ?? "");
       if (reviewed) return { to: null, title: `Review of ${reviewed.title}`, channelId: reviewed.channelId };
       return { to: null, title: (await bb.sdk.threads.get({ threadId })).title ?? "Chat", channelId: null };
     },
@@ -644,6 +696,7 @@ export default function plugin(bb: BbPluginApi) {
     if (waiter) waiter(lastAssistantText);
     else if (greeting.delete(thread.id)) void bb.sdk.threads.markRead({ threadId: thread.id }).then(changed, () => {});
     else store.touch(thread.id);
+    reviews.quiet(thread.id);
     void library.collect(thread.id).catch((error) => bb.log.warn(`Could not look for new files: ${message(error)}`));
     changed();
   });
@@ -651,6 +704,7 @@ export default function plugin(bb: BbPluginApi) {
   bb.events.on("thread.failed", ({ thread }) => {
     greeting.delete(thread.id);
     waiters.get(thread.id)?.(null);
+    reviews.quiet(thread.id);
     changed();
   });
   // Nobody is watching the old chat while it is summarized, so do not wait on a question.

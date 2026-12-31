@@ -1,5 +1,6 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import type { PullRequest, Review } from "./review/protocol";
 import { CHANNEL_ICONS } from "./icons";
 
 export const PERSONAL_PROJECT = "proj_personal";
@@ -91,18 +92,6 @@ export type ConnectorView = z.infer<typeof connectorSchema>;
 export const sessionSchema = z.object({ id: z.string(), title: z.string(), folder: z.string().nullable(), at: z.number() });
 export type SessionView = z.infer<typeof sessionSchema>;
 
-export const findingSchema = z.object({
-  id: z.string(),
-  priority: z.enum(["high", "medium", "low"]),
-  title: z.string(),
-  detail: z.string(),
-  file: z.string(),
-  line: z.number().int().nullable(),
-  /** Already given to the agent to fix. */
-  sent: z.boolean(),
-});
-export type Finding = z.infer<typeof findingSchema>;
-
 /** What a coding task changed, and where its pull request stands. */
 export const codeSchema = z.object({
   branch: z.string().nullable(),
@@ -119,25 +108,41 @@ export const codeSchema = z.object({
       patch: z.string().nullable(),
     }),
   ),
-  pull: z
-    .object({
-      number: z.number(),
-      title: z.string(),
-      state: z.enum(["draft", "open", "merged", "closed"]),
-      url: z.string(),
-      checks: z.object({ state: z.string(), total: z.number(), passed: z.number(), failed: z.number() }),
-      review: z.string(),
-      mergeability: z.string(),
-    })
-    .nullable(),
-  /** Why GitHub could not be asked. */
-  pullNote: z.string().nullable(),
+  pull: z.custom<PullRequest>().nullable(),
+  /** How far shipping has come: 0 off, 1 reviewing and fixing, 2 opening the request, 3 watching it. */
+  ship: z.number(),
   autofix: z.object({ on: z.boolean(), tries: z.number(), max: z.number(), note: z.string().nullable() }),
-  review: z
-    .object({ id: z.string(), state: z.enum(["running", "needs-input", "done", "failed"]), threadId: z.string().nullable(), findings: z.array(findingSchema) })
-    .nullable(),
 });
 export type CodeView = z.infer<typeof codeSchema>;
+export type MergeMethod = "merge" | "squash" | "rebase";
+
+/** The review of a task's changes, or of a request opened by its link. */
+export const reviewSchema = z.object({
+  /** 0 when there is none yet. */
+  updatedAt: z.number(),
+  /** Null when there is none, or when it did not change since the caller's `since`. */
+  doc: z.custom<Review>().nullable(),
+  /** A reviewer is reading. */
+  busy: z.boolean(),
+  progress: z.string().nullable(),
+  /** Set when it was opened by its link and belongs to no task. */
+  url: z.string().nullable(),
+});
+export type ReviewView = z.infer<typeof reviewSchema>;
+
+export const linkedReviewSchema = z.object({
+  id: z.string(),
+  url: z.string(),
+  title: z.string(),
+  repo: z.string(),
+  ref: z.string(),
+  author: z.string(),
+  state: z.enum(["reviewing", "ready", "error"]),
+  /** Bugs and warnings nobody dealt with yet. */
+  open: z.number(),
+  updatedAt: z.number(),
+});
+export type LinkedReview = z.infer<typeof linkedReviewSchema>;
 
 export const itemSchema = z.object({
   id: z.string(),
@@ -229,9 +234,26 @@ export const rpcContract = defineRpcContract({
   code: { input: idInput, output: codeSchema },
   /** Asks the task's agent to push and open one. */
   open_pull: { input: idInput, output: z.null() },
-  merge_pull: { input: idInput.extend({ method: z.enum(["merge", "squash", "rebase"]) }), output: z.string() },
+  /** `head` is the newest commit the user saw. */
+  merge_pull: { input: idInput.extend({ method: z.enum(["merge", "squash", "rebase"]), head: z.string() }), output: z.string() },
+  review: { input: idInput.extend({ since: z.number() }), output: reviewSchema },
   start_review: { input: idInput, output: z.null() },
-  fix_findings: { input: idInput.extend({ findings: z.array(z.string()).min(1).max(100) }), output: z.null() },
+  /** Null means every open bug and warning. */
+  fix_findings: { input: idInput.extend({ findings: z.array(z.string()).min(1).max(100).nullable() }), output: z.null() },
+  /** Review, fix, open the request and watch it. It never merges. */
+  ship: { input: idInput.extend({ on: z.boolean() }), output: z.null() },
+  refresh_review: { input: idInput, output: z.null() },
+  set_finding: { input: idInput.extend({ finding: z.string(), status: z.enum(["open", "dismissed"]) }), output: z.null() },
+  comment_line: { input: idInput.extend({ hunk: z.string(), line: z.number().int(), text: z.string().trim().min(1).max(4000) }), output: z.null() },
+  /** The answer appears in the review when the reviewer has it. */
+  ask_reviewer: { input: idInput.extend({ question: z.string().trim().min(1).max(4000), finding: z.string().nullable(), hunk: z.string().nullable() }), output: z.null() },
+  submit_review: { input: idInput.extend({ event: z.enum(["COMMENT", "APPROVE", "REQUEST_CHANGES"]), body: z.string().max(20_000), findings: z.array(z.string()).max(200) }), output: z.string() },
+  linked_reviews: { input: z.null(), output: z.object({ reviews: z.array(linkedReviewSchema) }) },
+  open_link: { input: z.object({ url: z.string().trim().min(1).max(500) }), output: z.object({ id: z.string() }) },
+  remove_review: { input: idInput, output: z.null() },
+  review_settings: { input: idInput, output: z.object({ reviewer: z.object({ providerId: z.string(), model: z.string() }).nullable(), check: z.string() }) },
+  set_reviewer: { input: z.object({ reviewer: z.object({ providerId: z.string(), model: z.string() }).nullable() }), output: z.null() },
+  set_check: { input: idInput.extend({ command: z.string().trim().max(500) }), output: z.null() },
   set_autofix: { input: idInput.extend({ on: z.boolean() }), output: z.null() },
   schedules: { input: z.null(), output: z.object({ schedules: z.array(scheduleSchema) }) },
   // A new schedule is switched on, because the user made it by hand.

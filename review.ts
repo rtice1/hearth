@@ -1,0 +1,556 @@
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+import type { createCode } from "./code";
+import type { LinkedReview, ReviewView } from "./contract";
+import { message } from "./lib/message";
+import { parseDiff } from "./review/diff";
+import { headRef, isPullLink, loadPr, postReview, repoOf } from "./review/forge";
+import { baseFile, collectDiff, commonGitDir, exec, firstLine, headOf } from "./review/git";
+import * as guide from "./review/guide";
+import type { Finding, ReviewEvent, Review, VerificationRun } from "./review/protocol";
+import { askReviewer, REVIEWERS, type Reviewer } from "./review/reviewer";
+import type { Store, TaskLink } from "./store";
+import type { createTasks, LiveThreads } from "./tasks";
+
+const REVIEWER = "reviewer";
+const reviewerSchema = z.object({ providerId: z.string(), model: z.string(), effort: z.string() });
+const checkKey = (channelId: string) => `check:${channelId}`;
+/** Shipping stops after this many rounds of fixes, and leaves the rest to the user. */
+const MAX_ROUNDS = 3;
+/** bb reports a chat idle for a moment between two queued messages. */
+export const timing = { settleMs: 3000 };
+const FINISH =
+  "Commit the fixes on this branch. If it has an open pull or merge request, push to it. Never merge. Then call finish_task with what changed.";
+const reopened = (doc: Review) => doc.findings.map((f) => (f.status === "fixing" ? { ...f, status: "open" as const } : f));
+const RESTARTED = "bb restarted meanwhile.";
+const failedCheck = (doc: Review) => doc.verification?.round === doc.round && ["failed", "error"].includes(doc.verification.status) && doc.verification.error !== RESTARTED;
+
+/** `folder` holds the change. Without a `link` it was opened by its address and belongs to no task. */
+type Subject = { id: string; folder: string; base: string | undefined; link: TaskLink | null; url: string | undefined };
+
+export function createReviews(bb: BbPluginApi, store: Store, tasks: ReturnType<typeof createTasks>, code: ReturnType<typeof createCode>, liveThreads: LiveThreads) {
+  const changed = () => bb.realtime.publish("changed", null);
+  /** Reviews being started or read. */
+  const busy = new Set<string>();
+  const progress = new Map<string, string>();
+  const submitting = new Set<string>();
+  let disposed = false;
+
+  const docOf = (id: string) => store.reviews.get(id)?.doc ?? null;
+  /** Changes the review as it is saved now, since much can happen during a slow call. */
+  function update(id: string, change: (doc: Review) => Review): Review | null {
+    const doc = docOf(id);
+    if (!doc) return null;
+    const next = change(doc);
+    if (next !== doc) {
+      store.reviews.save(id, next);
+      changed();
+    }
+    return next;
+  }
+
+  async function subjectOf(id: string): Promise<Subject> {
+    const saved = store.reviews.get(id);
+    let subject: Subject;
+    if (saved?.url) subject = { id, folder: saved.folder!, base: undefined, link: null, url: saved.url };
+    else {
+      const link = code.need(id);
+      const place = await code.placeOf(link);
+      subject = { id, folder: place.path, base: place.base, link, url: undefined };
+    }
+    if (!existsSync(subject.folder)) throw new Error("The folder with these changes is not on this machine.");
+    return subject;
+  }
+
+  const setting = async () => reviewerSchema.nullable().catch(null).parse((await bb.storage.kv.get(REVIEWER)) ?? null);
+  /** The one chosen in Everything's settings, else the channel's own agent. */
+  async function reviewerFor({ link }: Pick<Subject, "link">): Promise<Reviewer> {
+    const chosen = await setting();
+    if (chosen) return chosen;
+    const { providerId, model, reasoningLevel } = store.get(link?.channelId ?? "everything")!;
+    if (!providerId || !model || !REVIEWERS.includes(providerId)) throw new Error("Choose Claude or Pi as the reviewer in Everything's settings first.");
+    return { providerId, model, effort: reasoningLevel ?? "" };
+  }
+
+  const git = async (cwd: string, ...args: string[]) => {
+    // The user's own hooks have no business in a copy made only for reading.
+    const r = await exec.run("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd, timeoutMs: 5 * 60_000 });
+    if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${firstLine(r.stderr) || `exit ${r.code}`}`);
+    return r.stdout;
+  };
+
+  /** Host and path of each remote, as in "github.com/acme/api". */
+  async function remotesOf(folder: string) {
+    const r = await exec.run("git", ["config", "--get-regexp", "^remote\\..*\\.url$"], { cwd: folder }).catch(() => null);
+    return (r?.stdout ?? "").split("\n").flatMap((line) => {
+      const [, name, url = ""] = /^remote\.(.+)\.url (.+)$/.exec(line) ?? [];
+      const at = /^(?:https?:\/\/|ssh:\/\/)?(?:[^@/]+@)?([\w.-]+)(?::\d+)?[:/](.+?)(?:\.git)?\/?$/.exec(url);
+      return name && at ? [{ name, repo: `${at[1]}/${at[2]}`.toLowerCase() }] : [];
+    });
+  }
+
+  /** Puts the newest commit of a request opened by its link into Hearth's own folder. */
+  async function fetchLinked(url: string, repo: string, folder: string) {
+    const remote = (await remotesOf(repo)).find((r) => r.repo === repoOf(url)?.toLowerCase())?.name;
+    if (!remote) throw new Error(`The project no longer has ${repoOf(url)} as a remote.`);
+    const found = await loadPr(repo, url);
+    if (!found) throw new Error("It could not be read. Check that gh (GitHub) or glab (GitLab) is signed in and may see it.");
+    await git(repo, "fetch", "--no-tags", remote, `+${headRef(url)}:refs/hearth/${folder.split("/").at(-1)}`, `+refs/heads/${found.pr.base}:refs/remotes/${remote}/${found.pr.base}`);
+    const commit = (await git(repo, "rev-parse", `refs/hearth/${folder.split("/").at(-1)}`)).trim();
+    if (existsSync(folder)) {
+      await git(folder, "reset", "--hard", commit);
+      await git(folder, "clean", "-fdq");
+    } else {
+      await mkdir(dirname(folder), { recursive: true });
+      await git(repo, "worktree", "prune");
+      await git(repo, "worktree", "add", "--detach", folder, commit);
+    }
+    return { found, base: `${remote}/${found.pr.base}` };
+  }
+
+  /** Opens a review of any pull or merge request whose repository is a project in bb. */
+  const opening = new Map<string, Promise<string>>();
+  async function openLink(raw: string): Promise<string> {
+    const url = raw.trim().replace(/[?#].*$/, "").replace(/\/(files|commits|checks|diffs|pipelines)?\/?$/, "");
+    if (!isPullLink(url)) throw new Error("Paste the address of a GitHub pull request or a GitLab merge request.");
+    const now = opening.get(url) ?? open(url).finally(() => opening.delete(url));
+    opening.set(url, now);
+    return now;
+  }
+  async function open(url: string): Promise<string> {
+    const saved = store.reviews.byUrl(url);
+    if (saved) return saved.id;
+    await reviewerFor({ link: null });
+    const wanted = repoOf(url)!.toLowerCase();
+    const paths = (await bb.sdk.projects.list()).flatMap((p) => p.sources.flatMap((s) => ("path" in s && s.path && existsSync(s.path) ? [s.path] : [])));
+    let repo: string | undefined;
+    for (const path of paths) if ((await remotesOf(path)).some((r) => r.repo === wanted)) repo = path;
+    if (!repo) throw new Error(`Add ${repoOf(url)} as a project in bb first, so its code is on this machine.`);
+    const id = randomUUID();
+    const folder = join(dirname(store.file), "reviews", id);
+    await fetchLinked(url, repo, folder);
+    store.reviews.add(id, url, repo, folder);
+    try {
+      await run(id);
+    } catch (error) {
+      await removeLinked(id);
+      throw error;
+    }
+    return id;
+  }
+
+  async function removeLinked(id: string) {
+    const saved = store.reviews.get(id);
+    if (!saved?.url) throw new Error("Only a review opened by its link can be removed.");
+    if (busy.has(id)) throw new Error("This review is still running.");
+    // The folder is Hearth's own copy. The repository and its branches stay as they are.
+    if (existsSync(saved.folder!)) await git(saved.repo!, "worktree", "remove", "--force", saved.folder!);
+    await git(saved.repo!, "update-ref", "-d", `refs/hearth/${id}`).catch(() => {});
+    store.reviews.remove(id);
+    changed();
+  }
+
+  /** Starts a review and returns once the diff is there. `fixRound` is above 0 when it checks an agent's fix. */
+  async function run(id: string, fixRound = 0) {
+    if (busy.has(id)) throw new Error("A review is already running.");
+    if (!fixRound && docOf(id)?.fix) throw new Error("The agent is fixing findings. They are checked again when it is done.");
+    busy.add(id);
+    let work: Awaited<ReturnType<typeof begin>>;
+    try {
+      work = await begin(await subjectOf(id), fixRound);
+    } catch (error) {
+      busy.delete(id);
+      // Give the findings back, or they stay "fixing".
+      update(id, (doc) => (doc.fix || doc.state === "reviewing" ? { ...doc, state: "error", error: message(error), fix: undefined, findings: reopened(doc) } : doc));
+      throw error;
+    }
+    if (!work) {
+      busy.delete(id);
+      if (store.links.get(id)?.ship) stopShipping(id, "Stopped: the agent changed nothing. Its chat says why.");
+      return changed();
+    }
+    changed();
+    void work
+      .read()
+      .finally(() => {
+        busy.delete(id);
+        progress.delete(id);
+        changed();
+      })
+      // Proof comes before the next round of fixes.
+      .then(() => work.check)
+      .then(() => advance(id, fixRound))
+      .catch((error) => bb.log.warn(`Review ${id}: ${message(error)}`));
+  }
+
+  /** Null when a fix changed nothing, so there is nothing new to read. */
+  async function begin(subject: Subject, fixRound: number) {
+    const { id, link, url } = subject;
+    if (link && !fixRound && (await working(link))) throw new Error("The agent is still working. Review it when it is ready.");
+    const reviewer = await reviewerFor(subject);
+    const saved = store.reviews.get(id);
+    const fetched = url && !fixRound ? await fetchLinked(url, saved!.repo!, subject.folder) : null;
+    const found = fetched?.found ?? (await loadPr(subject.folder, url));
+    const diff = await collectDiff(subject.folder, "", fetched?.base ?? (found ? `origin/${found.pr.base}` : subject.base));
+    if (url && found) diff.branch = found.pr.head;
+    const parsed = parseDiff(diff.patch);
+    const files = [...parsed.files, ...diff.excluded];
+    const { hunks } = parsed;
+    // Someone else's code is never run. A task's code was written here.
+    const command = link ? await checkOf(link.channelId) : "";
+
+    // Read after the slow calls. Nothing below waits until it is saved.
+    const previous = docOf(id);
+    if (!files.length && !previous) throw new Error(`There are no changes against ${diff.base}.`);
+    if (fixRound && previous?.headSha === diff.headSha && JSON.stringify(previous.hunks) === JSON.stringify(hunks)) {
+      const left = (f: Finding) => (f.status === "fixing" ? { ...f, note: "The agent left this as it is. Its chat says why." } : f);
+      update(id, (doc) => ({ ...doc, fix: undefined, findings: reopened({ ...doc, findings: doc.findings.map(left) }) }));
+      return null;
+    }
+    // Findings carry over on the same branch, so the reviewer says which ones are fixed.
+    const carried = previous?.branch === diff.branch ? previous : null;
+    const lastHunks = fixRound > 0 && carried?.state === "ready" ? carried.hunks : undefined;
+    const now = Date.now();
+    const round = (carried?.round ?? 0) + 1;
+    const pr = found?.pr ?? carried?.pr;
+    const fresh: Review = {
+      branch: diff.branch,
+      base: diff.base,
+      baseSha: diff.baseSha,
+      headSha: diff.headSha,
+      dirty: diff.dirty,
+      headNow: diff.headSha,
+      ...(pr ? { pr } : {}),
+      state: files.length ? "reviewing" : "ready",
+      startedAt: now,
+      ...(files.length ? {} : { finishedAt: now }),
+      round,
+      summary: files.length ? "" : `Nothing differs from ${diff.base} any more, so the earlier findings no longer apply.`,
+      files,
+      hunks,
+      groups: [],
+      findings: files.length ? (carried?.findings ?? []) : [],
+      coverage: guide.coverageOf({ files, hunks }, lastHunks, guide.MAX_REVIEW_CALLS),
+      ...(command && files.length ? { verification: { round, command, status: "running" as const, startedAt: now } } : {}),
+      nextFinding: carried?.nextFinding ?? 1,
+      // Hunks are numbered anew each time, so a question about one becomes one about the change.
+      ...(carried?.answers ? { answers: carried.answers.map(({ hunkId: _, ...answer }) => answer) } : {}),
+    };
+    // Threads that could not be read must not look resolved.
+    const started = found?.threads ? guide.mergeThreads(fresh, found.threads) : fresh;
+    store.reviews.save(id, started);
+    const check = started.verification ? verify(id, subject.folder, started.verification) : Promise.resolve();
+    const read = async () => {
+      if (!files.length) return;
+      try {
+        // From the base branch, so a change cannot rewrite the rules it is reviewed by.
+        const [instructions, memory] = await Promise.all([
+          baseFile(subject.folder, diff.base, ".reviewloop.md"),
+          commonGitDir(subject.folder).then((repo) => store.reviews.dismissed(repo)),
+        ]);
+        const parts = guide.reviewParts(started, lastHunks, guide.MAX_REVIEW_CALLS);
+        const ask = (prompt: string) => askReviewer(subject.folder, prompt, reviewer);
+        const promptFor = (part: number) => guide.reviewPrompt(started, instructions, lastHunks, memory, guide.MAX_REVIEW_CALLS, part);
+        const finish = parts.length > 1 ? await readParts(id, started, parts, promptFor, ask) : await ask(promptFor(0)).then((reply) => (doc: Review) => guide.applyReply(doc, reply));
+        update(id, (doc) => ({ ...finish(doc), state: "ready", finishedAt: Date.now() }));
+      } catch (error) {
+        update(id, (doc) => ({ ...doc, state: "error", error: message(error), finishedAt: Date.now(), findings: reopened(doc) }));
+      }
+    };
+    return { read, check };
+  }
+
+  /** A change too big for one prompt is read in parts, two at a time. What a failed part had is counted as not reviewed. */
+  async function readParts(id: string, started: Review, parts: string[][], promptFor: (part: number) => string, ask: (prompt: string) => Promise<string>) {
+    const replies: (string | undefined)[] = parts.map(() => undefined);
+    const problems: string[] = [];
+    let next = 0;
+    const lane = async () => {
+      for (let part = next++; part < parts.length; part = next++) {
+        progress.set(id, `Reading part ${part + 1} of ${parts.length}`);
+        changed();
+        replies[part] = await ask(promptFor(part)).catch((error) => void problems.push(message(error)));
+      }
+    };
+    await Promise.all([lane(), lane()]);
+    if (problems.length === parts.length) throw new Error(problems[0]);
+    const overall =
+      parts.length - problems.length < 2
+        ? undefined
+        : await Promise.resolve()
+            .then(() => ask(guide.overviewPrompt(guide.mergeReplies(started, parts, replies))))
+            .catch(() => undefined);
+    return (doc: Review) => guide.mergeReplies(doc, parts, replies, overall);
+  }
+
+  /** Runs the channel's check command and keeps what it said. */
+  async function verify(id: string, cwd: string, run: VerificationRun) {
+    const done = await exec.run("/bin/sh", ["-c", run.command], { cwd, timeoutMs: 10 * 60_000 }).then(
+      (r): Partial<VerificationRun> => ({ status: r.code === 0 ? "passed" : "failed", exitCode: r.code, output: [r.stdout.trim(), r.stderr.trim()].filter(Boolean).join("\n").slice(-6000) }),
+      (error): Partial<VerificationRun> => ({ status: "error", error: message(error) }),
+    );
+    const finishedAt = Date.now();
+    update(id, (doc) =>
+      doc.verification?.startedAt === run.startedAt && doc.round === run.round ? { ...doc, verification: { ...run, ...done, finishedAt, durationMs: finishedAt - run.startedAt } } : doc,
+    );
+  }
+
+  async function working({ threadId }: TaskLink) {
+    const thread = threadId ? (await liveThreads([threadId])).get(threadId) : undefined;
+    return !!thread && (thread.hasPendingInteraction || !["idle", "error"].includes(thread.status));
+  }
+
+  /** Sends findings to the task's agent. They are checked again when it is done. */
+  async function fix(id: string, ids?: string[], round = 1) {
+    code.need(id);
+    const doc = docOf(id);
+    if (!doc || doc.state !== "ready" || busy.has(id)) throw new Error("Review the changes first.");
+    if (doc.fix) throw new Error("The agent is already fixing findings.");
+    const targets = guide.fixTargets(doc, ids);
+    if (!targets.length && !(ids === undefined && failedCheck(doc))) throw new Error("There is nothing to fix.");
+    const chosen = targets.map((f) => f.id);
+    const mark = (on: boolean) =>
+      update(id, (now) => ({
+        ...now,
+        fix: on ? { ids: chosen, round, startedAt: Date.now() } : undefined,
+        findings: now.findings.map((f) => (chosen.includes(f.id) ? { ...f, status: on ? "fixing" : "open" } : f)),
+      }));
+    mark(true);
+    await tasks.say(id, guide.fixPrompt(doc, targets, FINISH), true).catch((error) => {
+      mark(false);
+      throw error;
+    });
+  }
+
+  /** A task's chat went quiet: check its fix, or go on shipping it. */
+  function quiet(threadId: string) {
+    const link = store.links.byThread(threadId);
+    if (!link || (!link.ship && !docOf(link.id)?.fix)) return;
+    setTimeout(() => void settle(link.id).catch((error) => bb.log.warn(`${link.taskKey}: ${message(error)}`)), timing.settleMs);
+  }
+  async function settle(id: string) {
+    const link = store.links.get(id);
+    if (disposed || !link || busy.has(id) || (await working(link))) return;
+    const fixing = docOf(id)?.fix;
+    if (fixing)
+      await run(id, fixing.round).catch((error) => {
+        if (store.links.get(id)?.ship) stopShipping(id, `Stopped: ${message(error)}`);
+        throw error;
+      });
+    else await advance(id, 0);
+  }
+
+  const stopShipping = (id: string, note: string) => {
+    store.links.set(id, { ship: 0, fixNote: note });
+    changed();
+  };
+  const advancing = new Set<string>();
+  /** The next step of shipping: review, fix, open the request, then watch it. It never merges. */
+  async function advance(id: string, fixRound: number) {
+    const link = store.links.get(id);
+    if (disposed || !link?.ship || link.ship === 3 || advancing.has(id) || busy.has(id)) return;
+    advancing.add(id);
+    // The user can stop it, or close the task, during any of the slow steps.
+    const stopped = () => {
+      const now = store.links.get(id);
+      return !now || now.closed || now.ship !== link.ship;
+    };
+    try {
+      if (link.closed) return stopShipping(id, "Stopped: the task was closed.");
+      if (await working(link)) return;
+      const place = await code.placeOf(link as TaskLink & { threadId: string });
+      const head = await headOf(place.path);
+      if (stopped()) return;
+      const doc = docOf(id);
+      if (link.ship === 1) {
+        // It goes on by itself when the fix or the check is done.
+        if (doc?.fix || doc?.verification?.status === "running") return;
+        if (doc?.state === "error" && doc.startedAt >= shipped(id)) return stopShipping(id, `Stopped: the review failed. ${doc.error}`);
+        if (!doc || doc.startedAt < shipped(id) || doc.headSha !== head || doc.verification?.error === RESTARTED) return await run(id);
+        const open = guide.fixTargets(doc).length;
+        if (open || failedCheck(doc)) {
+          if (fixRound >= MAX_ROUNDS) return stopShipping(id, `Stopped after ${MAX_ROUNDS} rounds. ${open ? `${open} ${open === 1 ? "finding is" : "findings are"} still open.` : "The check still fails."}`);
+          return await fix(id, undefined, fixRound + 1);
+        }
+      }
+      const pull = await code.pullOf(place, true);
+      if (stopped()) return;
+      const open = !!pull && ["open", "draft"].includes(pull.state);
+      if (open && pull.headSha === head) {
+        store.links.set(id, { ship: 3 });
+        code.setAutofix(id, true);
+      } else if (link.ship === 2) stopShipping(id, `Stopped: the agent did not ${open ? "push everything" : "open a request"}. Its chat says why.`);
+      else {
+        store.links.set(id, { ship: 2 });
+        await code.openPull(id);
+      }
+      changed();
+    } catch (error) {
+      if (store.links.get(id)?.ship) stopShipping(id, `Stopped: ${message(error)}`);
+    } finally {
+      advancing.delete(id);
+    }
+  }
+  /** When shipping began. A review from before that does not count. After a restart any saved one does. */
+  const starts = new Map<string, number>();
+  const shipped = (id: string) => starts.get(id) ?? 0;
+
+  async function ship(id: string, on: boolean) {
+    const link = code.need(id);
+    if (!on) {
+      code.setAutofix(id, false);
+      return stopShipping(id, "Stopped by you.");
+    }
+    if (await working(link)) throw new Error("The agent is still working. Ship it when it is ready.");
+    if (busy.has(id) || docOf(id)?.fix) throw new Error("Wait for the review to finish first.");
+    starts.set(id, Date.now());
+    store.links.set(id, { ship: 1, fixNote: null });
+    changed();
+    void advance(id, 0);
+  }
+
+  /** Reads the request again: its state, checks, new commits and other people's open threads. */
+  async function refresh(id: string): Promise<Review | null> {
+    if (!docOf(id)) return null;
+    const { folder, url } = await subjectOf(id);
+    const [found, headNow] = await Promise.all([loadPr(folder, url), headOf(folder).catch(() => undefined)]);
+    return update(id, (doc) => {
+      const seen = found ? { ...doc, pr: found.pr } : doc;
+      const next = { ...(found?.threads ? guide.mergeThreads(seen, found.threads) : seen), ...(headNow ? { headNow } : {}) };
+      return JSON.stringify(next) === JSON.stringify(doc) ? doc : next;
+    });
+  }
+
+  async function setStatus(id: string, findingId: string, status: "open" | "dismissed") {
+    const finding = docOf(id)?.findings.find((f) => f.id === findingId);
+    if (!finding || finding.status === "fixing") throw new Error("That finding cannot be changed now.");
+    if (!finding.source) {
+      const repo = await commonGitDir((await subjectOf(id)).folder);
+      const known = store.reviews.dismissed(repo);
+      store.reviews.setDismissed(repo, status === "dismissed" ? guide.rememberDismissed(known, finding) : guide.forgetDismissed(known, finding));
+    }
+    update(id, (doc) => ({ ...doc, findings: doc.findings.map((f) => (f.id === findingId && f.status !== "fixing" ? { ...f, status } : f)) }));
+  }
+
+  function comment(id: string, hunkId: string, line: number, text: string) {
+    const doc = docOf(id);
+    if (!doc || doc.state === "reviewing") throw new Error("Wait for the review to finish before you comment.");
+    const added = guide.addComment(doc, hunkId, line, text);
+    if (!added) throw new Error("Write a comment on a line the diff shows.");
+    update(id, () => added.review);
+  }
+
+  /** The reviewer answers a question. It can only read, as in a review. */
+  async function ask(id: string, question: string, about: { findingId?: string; hunkId?: string }) {
+    const doc = docOf(id);
+    if (!doc) throw new Error("Review the changes first.");
+    const subject = await subjectOf(id);
+    const reviewer = await reviewerFor(subject);
+    const entry = { id: randomUUID(), question, ...about };
+    update(id, (now) => ({ ...now, answers: [...(now.answers ?? []), entry].slice(-30) }));
+    const prompt = guide.askPrompt(doc, question, { finding: doc.findings.find((f) => f.id === about.findingId), hunk: doc.hunks.find((h) => h.id === about.hunkId) });
+    // It can take minutes, so the answer arrives in the review and nobody waits for it here.
+    void askReviewer(subject.folder, prompt, reviewer).then(
+      (answer) => ({ answer: answer.slice(0, 20_000) }),
+      (error) => ({ error: message(error) }),
+    ).then((done) => update(id, (now) => ({ ...now, answers: now.answers?.map((a) => (a.id === entry.id ? { ...a, ...done } : a)) })));
+  }
+
+  /** Sends the user's review to GitHub or GitLab, with the findings they ticked. */
+  async function submit(id: string, event: ReviewEvent, body: string, ids: string[]): Promise<string> {
+    if (submitting.has(id)) throw new Error("A review is already being sent.");
+    submitting.add(id);
+    try {
+      // Whether findings can go on their lines depends on what is pushed right now.
+      const doc = await refresh(id);
+      if (!doc?.pr) throw new Error("There is no pull or merge request to review.");
+      if (doc.state !== "ready") throw new Error("Finish a review of the changes first.");
+      const { pr } = doc;
+      if (pr.state !== "open" && pr.state !== "draft") throw new Error(`The ${guide.prNoun(pr)} is ${pr.state}.`);
+      if (pr.mine && !pr.gitlab && event !== "COMMENT") throw new Error("GitHub takes only comments on your own pull request.");
+      if (event !== "COMMENT" && doc.headSha !== pr.headSha) throw new Error("There are commits you have not reviewed. Review again first.");
+      const chosen = guide.postable(doc).filter((f) => ids.includes(f.id));
+      const draft = guide.reviewDraft(doc, body, chosen);
+      if (event !== "APPROVE" && !draft.body && !draft.comments.length) throw new Error("Write something or tick a finding first.");
+      const sent = await postReview((await subjectOf(id)).folder, pr, event, draft);
+      // GitLab takes it in parts. If a later one failed, only what went counts as sent.
+      const went = new Set(sent.error ? sent.inline : chosen.map((f) => f.id));
+      update(id, (now) => ({ ...now, findings: now.findings.map((f) => (went.has(f.id) ? { ...f, posted: true } : f)) }));
+      if (sent.error) throw new Error(sent.error);
+      await refresh(id).catch(() => {});
+      return `Sent to ${pr.gitlab ? "GitLab" : "GitHub"}.`;
+    } finally {
+      submitting.delete(id);
+    }
+  }
+
+  const checkOf = async (channelId: string) => z.string().catch("").parse(await bb.storage.kv.get(checkKey(channelId)));
+
+  // A restart ends what was running beside bb. The chats that fix findings live on.
+  bb.background.service("resume-reviews", {
+    async start() {
+      for (const { id, doc } of store.reviews.unfinished()) {
+        update(id, (now) => ({
+          ...now,
+          ...(now.state === "reviewing" ? { state: "error" as const, error: `${RESTARTED} Review again.`, findings: reopened(now) } : {}),
+          ...(now.verification?.status === "running" ? { verification: { ...now.verification, status: "error" as const, error: RESTARTED } } : {}),
+          ...(now.answers ? { answers: now.answers.map((a) => (a.answer || a.error ? a : { ...a, error: RESTARTED })) } : {}),
+        }));
+        if (doc?.fix) await settle(id).catch((error) => bb.log.warn(`Could not check the fix of ${id}: ${message(error)}`));
+      }
+      for (const { id } of store.links.shipping()) await advance(id, 0);
+    },
+  });
+  bb.onDispose(() => void (disposed = true));
+
+  return {
+    run: (id: string) => run(id),
+    openLink,
+    removeLinked,
+    fix,
+    ship,
+    quiet,
+    refresh,
+    setStatus,
+    comment,
+    ask,
+    submit,
+    view(id: string, since: number): ReviewView {
+      const saved = store.reviews.get(id);
+      const doc = saved?.doc ?? null;
+      return {
+        updatedAt: saved?.updatedAt ?? 0,
+        // It can be large, so it is sent only when it changed.
+        doc: saved && saved.updatedAt === since ? null : doc,
+        busy: busy.has(id),
+        progress: progress.get(id) ?? null,
+        url: saved?.url ?? null,
+      };
+    },
+    linked: (): LinkedReview[] =>
+      store.reviews.linked().map(({ id, url, doc, updatedAt }) => ({
+        id,
+        url: url!,
+        title: doc?.pr?.title ?? url!,
+        repo: repoOf(url!) ?? "",
+        ref: doc?.pr ? guide.prRef(doc.pr) : "",
+        author: doc?.pr?.author ?? "",
+        state: busy.has(id) ? "reviewing" : (doc?.state ?? "error"),
+        open: doc ? guide.fixTargets(doc).length : 0,
+        updatedAt,
+      })),
+    settings: async (channelId: string) => ({ reviewer: await setting(), check: await checkOf(channelId) }),
+    async setReviewer(choice: { providerId: string; model: string } | null) {
+      if (!choice) return bb.storage.kv.delete(REVIEWER);
+      if (!REVIEWERS.includes(choice.providerId)) throw new Error("Only Claude and Pi can review.");
+      const model = (await bb.sdk.providers.models({ providerId: choice.providerId })).models.find((m) => m.model === choice.model);
+      if (!model) throw new Error("That model is not available in bb.");
+      await bb.storage.kv.set(REVIEWER, { ...choice, effort: model.defaultReasoningEffort });
+    },
+    setCheck: (channelId: string, command: string) => bb.storage.kv.set(checkKey(channelId), command),
+  };
+}

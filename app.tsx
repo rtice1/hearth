@@ -20,7 +20,8 @@ import { ChannelActions, ChannelsSidebar, groupsOf, inOrder, isBlocked, NEW, PAN
 import { cn } from "@/lib/utils";
 import { ConnectorSettings, ImportPage, MemorySettings } from "./app-reach";
 import { ProactiveSettings } from "./app-schedules";
-import { Changes } from "./app-code";
+import { Changes, ReviewPage } from "./app-code";
+import { CheckSettings, ReviewsPage } from "./app-review";
 import { ItemPage, LibraryPage, useLibrary } from "./app-library";
 import { TaskList, TaskPage, useTasks } from "./app-tasks";
 import { ChatView } from "./chat-view";
@@ -129,8 +130,19 @@ function Chat({ channel, openSettings }: { channel: ChannelView; openSettings: (
 type Provider = { id: string; name: string; permissionModes: Settings["permissionMode"][] };
 type Model = Choice & { levels: Choice[]; defaultLevel: string; isDefault: boolean };
 
-/** Saved at once, because it is about every channel and not this chat. */
-function SummarySettings({ providers }: { providers: Provider[] }) {
+type AgentPick = { providerId: string; model: string } | null;
+/** An agent for one of Hearth's own jobs. Saved at once, because it is about every channel and not this chat. */
+function JobAgent({ title, description, job, off, providers, load, save: store }: {
+  title: string;
+  description: string;
+  /** As in "Summary agent". */
+  job: string;
+  /** What having none is called. */
+  off: string;
+  providers: Provider[];
+  load: () => Promise<{ choice: AgentPick; error: string | null }>;
+  save: (choice: AgentPick) => Promise<unknown>;
+}) {
   const rpc = useRpc<typeof rpcContract>();
   const [providerId, setProviderId] = useState<string | null>(null);
   const [model, setModel] = useState("");
@@ -138,11 +150,11 @@ function SummarySettings({ providers }: { providers: Provider[] }) {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    rpc.call("summary_settings", null).then(
+    load().then(
       (saved) => {
-        setProviderId(saved.model?.providerId ?? "off");
-        setModel(saved.model?.model ?? "");
-        setError(saved.error && `The last summary failed: ${saved.error}`);
+        setProviderId(saved.choice?.providerId ?? "off");
+        setModel(saved.choice?.model ?? "");
+        setError(saved.error);
       },
       (cause) => setError(messageOf(cause)),
     );
@@ -158,21 +170,18 @@ function SummarySettings({ providers }: { providers: Provider[] }) {
     return () => void (current = false);
   }, [rpc, providerId]);
 
-  const save = (choice: { providerId: string; model: string } | null) => {
+  const save = (choice: AgentPick) => {
     setError(null);
-    rpc.call("set_summary_model", { model: choice }).catch((cause) => setError(messageOf(cause)));
+    store(choice).catch((cause) => setError(messageOf(cause)));
   };
   if (!providerId) return error && <Problem>{error}</Problem>;
   return (
-    <SettingsSection
-      title="Channel summaries"
-      description="A short summary of each active channel, at most once an hour. Everything uses them to answer what is going on. A small, cheap model is enough."
-    >
+    <SettingsSection title={title} description={description}>
       <Rows>
         <PickerRow
-          label="Summary agent"
+          label={`${job} agent`}
           value={providerId}
-          options={[{ id: "off", name: "Off" }, ...providers]}
+          options={[{ id: "off", name: off }, ...providers]}
           onChange={(next) => {
             setProviderId(next);
             setModel("");
@@ -181,8 +190,8 @@ function SummarySettings({ providers }: { providers: Provider[] }) {
         />
         {providerId !== "off" && (
           <PickerRow
-            label="Summary model"
-            description={model ? undefined : "Choose a model to turn summaries on."}
+            label={`${job} model`}
+            description={model ? undefined : "Choose a model to finish."}
             placeholder={models || error ? "Choose" : "Loading"}
             value={model}
             options={models ?? []}
@@ -478,7 +487,29 @@ function SettingsForm({ channel, defaults, group, onSaved, refetch }: {
         {channel && <MemorySettings channel={channel} />}
         {channel && <ConnectorSettings channel={channel} />}
         {isEverything && <ProactiveSettings />}
-        {isEverything && <SummarySettings providers={options.providers} />}
+        {isEverything && (
+          <JobAgent
+            title="Channel summaries"
+            description="A short summary of each active channel, at most once an hour. Everything uses them to answer what is going on. A small, cheap model is enough."
+            job="Summary"
+            off="Off"
+            providers={options.providers}
+            load={() => rpc.call("summary_settings", null).then((saved) => ({ choice: saved.model, error: saved.error && `The last summary failed: ${saved.error}` }))}
+            save={(model) => rpc.call("set_summary_model", { model })}
+          />
+        )}
+        {isEverything && (
+          <JobAgent
+            title="Code reviews"
+            description="Reads code changes and explains them. It can only read: it cannot edit files or run commands. A strong model finds more."
+            job="Review"
+            off="The channel's own"
+            providers={options.providers.filter((p) => ["claude-code", "pi"].includes(p.id))}
+            load={() => rpc.call("review_settings", { id: channel.id }).then((saved) => ({ choice: saved.reviewer, error: null }))}
+            save={(reviewer) => rpc.call("set_reviewer", { reviewer })}
+          />
+        )}
+        {channel && !isEverything && channel.projectId !== "proj_personal" && <CheckSettings channel={channel} />}
 
         {channel && channel.pastChats.length > 0 && (
           <section>
@@ -578,7 +609,7 @@ function TabBar({ tab, waiting, open }: { tab: Tab; waiting: number; open: (tab:
   );
 }
 
-/** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "<channel id>/group" to name a new group for it, "<channel id>/delete", "new", "new/<id of a channel in the same group>", "tasks", "tasks/<channel id>", "tasks/<channel id>/add", "task/<id>", "library", "library/<channel id>", "item/<id>", "item/<id>/rename", "item/<id>/schedule", "search", "import", "chat/<thread id>" for a chat without a page of its own. */
+/** Routes: "" Everything, "<channel id>" chat, "<channel id>/settings", "<channel id>/group" to name a new group for it, "<channel id>/delete", "new", "new/<id of a channel in the same group>", "tasks", "tasks/<channel id>", "tasks/<channel id>/add", "task/<id>", "library", "library/<channel id>", "item/<id>", "item/<id>/rename", "item/<id>/schedule", "reviews", "review/<id of a task or of a review opened by its link>", "search", "import", "chat/<thread id>" for a chat without a page of its own. */
 function ChannelsPanel({ subPath }: { subPath: string }) {
   const navigate = useBbNavigate();
   const { channels, error, refetch } = useChannels(subPath);
@@ -618,10 +649,10 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   // For keyboard commands, which run outside React.
   useEffect(() => {
     if (!channels) return;
-    const about = id === "tasks" || id === "library" ? view : id === "task" ? tasks.tasks?.find((t) => t.id === view)?.channelId : id;
+    const about = id === "tasks" || id === "library" ? view : id === "task" || id === "review" ? tasks.tasks?.find((t) => t.id === view)?.channelId : id;
     Object.assign(page, {
       open: true,
-      channelId: channels.find((c) => c.id === about)?.id ?? (id && !["tasks", "library", "search", "import"].includes(id) ? null : "everything"),
+      channelId: channels.find((c) => c.id === about)?.id ?? (id && !["tasks", "library", "reviews", "review", "search", "import"].includes(id) ? null : "everything"),
       onTasks: id === "tasks",
       order: ["everything", ...inOrder(channels.filter((c) => c.kind === "channel")).map((c) => c.id)],
     });
@@ -632,6 +663,10 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   const creating = id === NEW;
   const importing = id === "import";
   const reading = id === "chat";
+  const reviewing = id === "review" && !!view;
+  const onReviews = id === "reviews" || (id === "review" && !view);
+  if (reviewing && !tasks.tasks && !tasks.error) return <ListLoadingPlaceholder label="Loading review" />;
+  const reviewed = reviewing ? tasks.tasks?.find((t) => t.id === view) : undefined;
   const item = id === "item" ? library.items?.find((f) => f.id === view) : undefined;
   if (id === "item" && !library.items && !library.error) return <ListLoadingPlaceholder label="Loading file" />;
   // A file that is gone shows the list instead.
@@ -640,12 +675,12 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
   // A task still loading, or gone, shows the list instead.
   const onTasks = id === "tasks" || (id === "task" && !task);
   // An unknown address opens Everything, like an empty one.
-  const channel = channels.find((c) => c.id === (task?.channelId ?? item?.channelId ?? (reading ? chat?.channelId : null) ?? (onTasks || id === "library" ? view : id))) ?? everything;
-  const settings = creating || (!task && !onTasks && !onLibrary && !item && !importing && !reading && view === "settings");
-  const chatting = !settings && !task && !onTasks && !onLibrary && !item && !importing && !reading;
+  const channel = channels.find((c) => c.id === (task?.channelId ?? reviewed?.channelId ?? item?.channelId ?? (reading ? chat?.channelId : null) ?? (onTasks || id === "library" ? view : id))) ?? everything;
+  const settings = creating || (!task && !onTasks && !onLibrary && !item && !importing && !reading && !reviewing && view === "settings");
+  const chatting = !settings && !task && !onTasks && !onLibrary && !item && !importing && !reading && !reviewing && !onReviews;
   const all = channel.kind === "everything";
   const newGroup = creating ? channels.find((c) => c.id === view)?.group : undefined;
-  const title = task ? task.title : item ? item.title : onLibrary ? (all ? "Library" : `${channel.name} library`) : reading ? (chat?.title ?? "Chat") : importing ? "Continue a Claude Code chat" : creating ? (newGroup ? `New channel in ${newGroup}` : "New channel") : onTasks ? (all ? "All tasks" : `${channel.name} tasks`) : channel.name;
+  const title = task ? task.title : reviewing ? "Review" : onReviews ? "Reviews" : item ? item.title : onLibrary ? (all ? "Library" : `${channel.name} library`) : reading ? (chat?.title ?? "Chat") : importing ? "Continue a Claude Code chat" : creating ? (newGroup ? `New channel in ${newGroup}` : "New channel") : onTasks ? (all ? "All tasks" : `${channel.name} tasks`) : channel.name;
   const waiting = tasks.waiting.filter((t) => all || t.channelId === channel.id).length;
   const working =
     channel.status === "working" ||
@@ -683,6 +718,8 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
           {!settings && <Beam active={working} />}
           {task ? (
             <TaskPage key={task.id} task={task} helpers={(tasks.tasks ?? []).filter((t) => t.parentId === task.id).reverse()} open={open} onBack={() => back(task.parentId ? `task/${task.parentId}` : `tasks/${task.channelId}`)} extra={toggle} beside={showTasks} refetch={tasks.refetch} />
+          ) : reviewing ? (
+            <ReviewPage key={view} id={view} task={reviewed} open={open} onBack={() => back(reviewed ? `task/${reviewed.id}` : "reviews")} />
           ) : item ? (
             <ItemPage key={item.id} item={item} start={adding} channel={channel} open={open} onBack={() => back(`library/${item.channelId}`)} />
           ) : (
@@ -700,7 +737,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
                     />
                   ) : (
                     <>
-                      {!creating && !importing && !((onTasks || onLibrary) && all) && <ChannelIcon channel={channel} className="ml-1" />}
+                      {!creating && !importing && !onReviews && !((onTasks || onLibrary) && all) && <ChannelIcon channel={channel} className="ml-1" />}
                       <span className="truncate">{title}</span>
                     </>
                   )}
@@ -734,7 +771,9 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
                 </Bar>
               )}
               {(menuError ?? error) && <Bar><Problem>{menuError ?? error}</Problem></Bar>}
-              {onTasks ? (
+              {onReviews ? (
+                <ReviewsPage open={open} />
+              ) : onTasks ? (
                 list()
               ) : onLibrary ? (
                 <LibraryPage key={channel.id} library={library} channels={channels} channel={channel} focus={id === "search"} open={open} />
@@ -754,7 +793,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
               ) : (
                 <Chat key={channel.id} channel={channel} openSettings={openSettings} />
               )}
-              {!settings && !importing && !reading && (
+              {!settings && !importing && !reading && !onReviews && (
                 <TabBar
                   tab={onTasks ? "tasks" : onLibrary ? "library" : "chat"}
                   waiting={waiting}
@@ -766,7 +805,7 @@ function ChannelsPanel({ subPath }: { subPath: string }) {
         </section>
         {(chatting || task) && showTasks && (
           <aside aria-label={task?.code ? "Changes" : "Tasks"} className={cn("hidden shrink-0 flex-col border-l border-border-seam @4xl:flex", task?.code ? "w-[46%] max-w-2xl" : "w-80")}>
-            {task?.code ? <Changes task={task} /> : list(task ? "h-14" : "h-12")}
+            {task?.code ? <Changes key={task.id} id={task.id} task={task} /> : list(task ? "h-14" : "h-12")}
           </aside>
         )}
       </div>
