@@ -207,6 +207,11 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
   const { tasks, waiting } = useTasks(subPath);
   const [allSessions, setAllSessions] = useState(false);
   const rpc = useRpc<typeof rpcContract>();
+  const [newReviews, setNewReviews] = useState(0);
+  // The Reviews page says so when they cannot be read.
+  const loadReviews = useCallback(() => void rpc.call("linked_reviews", null).then(({ reviews }) => setNewReviews(reviews.filter((r) => r.fresh).length), () => {}), [rpc]);
+  useEffect(loadReviews, [loadReviews]);
+  useRealtime("changed", loadReviews);
   const coarse = usePointerCoarse();
   const [dragged, setDragged] = useState<string | null>(null);
   const [target, setTarget] = useState<Place | null>(null);
@@ -315,6 +320,7 @@ export function ChannelsSidebar({ subPath }: { subPath: string }) {
       <Row active={selectedId === "reviews" || selectedId === "review"} onClick={() => open("reviews")}>
         <Icon name="GitPullRequest" className="size-6 shrink-0 p-1 text-muted-foreground" />
         <span className="flex-1">Reviews</span>
+        <Count value={newReviews} label={(n) => `${n} new ${n === 1 ? "review" : "reviews"}`} />
       </Row>
       <Row active={selectedId === "library" || selectedId === "item"} onClick={() => open("library")}>
         <Icon name="Folder" className="size-6 shrink-0 p-1 text-muted-foreground" />

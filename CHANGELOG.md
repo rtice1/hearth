@@ -4,6 +4,11 @@ What changed for people who use Hearth. The format follows [Keep a Changelog](ht
 
 ## [Unreleased]
 
+### Added
+
+- Automatic reviews: switch on a GitHub or GitLab repository under **Reviews**, and its new requests are reviewed when they are opened, leave draft or ask for your review, and again after new commits. Requests that were already open are left alone, and so are drafts, bots and forks, each with the reason and a **Review now** button. A daily limit, 20 at first, keeps the cost in check. Nothing is sent before you send it.
+- A review you have not seen yet is marked **New**, and the sidebar counts them.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added

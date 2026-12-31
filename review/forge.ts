@@ -260,6 +260,74 @@ export async function loadPr(cwd: string, link?: string): Promise<Found | null> 
   return (await github(cwd)) ?? (await gitlab(cwd));
 }
 
+export type OpenRequest = {
+  url: string;
+  title: string;
+  /** As in "#7" or "!7". */
+  ref: string;
+  author: string;
+  branch: string;
+  head: string;
+  draft: boolean;
+  bot: boolean;
+  fork: boolean;
+  /** The signed-in user is asked to review it. */
+  asked: boolean;
+};
+const MAX_OPEN = 100;
+const OPEN = `query($owner:String!,$repo:String!){viewer{login} repository(owner:$owner,name:$repo){pullRequests(states:OPEN,first:${MAX_OPEN},orderBy:{field:CREATED_AT,direction:DESC}){nodes{
+  number url title isDraft headRefName headRefOid isCrossRepository author{__typename login} reviewRequests(first:50){nodes{requestedReviewer{...on User{login}}}}}}}}`;
+
+async function githubOpen(cwd: string, host: string, path: string): Promise<OpenRequest[] | null> {
+  const [owner = "", repo = ""] = path.split("/");
+  const { data } = (await json("gh", ["api", "graphql", "--hostname", host, "-f", `query=${OPEN}`, "-f", `owner=${owner}`, "-f", `repo=${repo}`], cwd)) ?? {};
+  const pulls = obj(obj(obj(data).repository).pullRequests).nodes;
+  if (!Array.isArray(pulls)) return null;
+  const me = obj(obj(data).viewer).login;
+  return pulls.map(obj).map((p) => ({
+    url: String(p.url),
+    title: String(p.title ?? ""),
+    ref: `#${p.number}`,
+    author: String(obj(p.author).login ?? ""),
+    branch: String(p.headRefName ?? ""),
+    head: String(p.headRefOid ?? ""),
+    draft: p.isDraft === true,
+    bot: obj(p.author).__typename === "Bot",
+    fork: p.isCrossRepository === true,
+    asked: list(obj(p.reviewRequests).nodes).some((r) => !!me && obj(obj(r).requestedReviewer).login === me),
+  }));
+}
+
+async function gitlabOpen(cwd: string, host: string, path: string): Promise<OpenRequest[] | null> {
+  const [me, r] = await Promise.all([
+    json("glab", ["api", "--hostname", host, "user"], cwd),
+    exec.run("glab", ["api", "--hostname", host, `projects/${encodeURIComponent(path)}/merge_requests?state=opened&order_by=created_at&per_page=${MAX_OPEN}`], { cwd, timeoutMs: 30_000 }).catch(() => null),
+  ]);
+  if (r?.code !== 0 || !r.stdout.trim().startsWith("[")) return null;
+  return list(JSON.parse(r.stdout)).map(obj).map((m) => ({
+    url: String(m.web_url),
+    title: String(m.title ?? ""),
+    ref: `!${m.iid}`,
+    author: String(obj(m.author).username ?? ""),
+    branch: String(m.source_branch ?? ""),
+    head: String(m.sha ?? ""),
+    draft: m.draft === true,
+    bot: obj(m.author).bot === true,
+    fork: m.source_project_id !== m.target_project_id,
+    asked: list(m.reviewers).some((u) => !!me?.username && obj(u).username === me.username),
+  }));
+}
+
+/** The newest open requests of a repository such as "github.com/acme/api". `complete` is false when there may be more. */
+export async function openRequests(cwd: string, repo: string): Promise<{ requests: OpenRequest[]; complete: boolean }> {
+  const at = repo.indexOf("/");
+  const [host, path] = [repo.slice(0, at), repo.slice(at + 1)];
+  const found = host === "github.com" ? await githubOpen(cwd, host, path) : ((await gitlabOpen(cwd, host, path)) ?? (host === "gitlab.com" ? null : await githubOpen(cwd, host, path)));
+  if (!found) throw new Error("It could not be read. Check that gh (GitHub) or glab (GitLab) is signed in and may see it.");
+  // One without a commit yet has nothing to review.
+  return { requests: found.filter((r) => r.head && isPullLink(r.url)), complete: found.length < MAX_OPEN };
+}
+
 /** What auto-fix looks at. `trusted`: the author may already change the repository. */
 export type Problems = {
   head: string;

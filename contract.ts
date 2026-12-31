@@ -152,9 +152,20 @@ export const linkedReviewSchema = z.object({
   state: z.enum(["reviewing", "ready", "error"]),
   /** Bugs and warnings nobody dealt with yet. */
   open: z.number(),
+  /** It finished after the user last looked at it. */
+  fresh: z.boolean(),
   updatedAt: z.number(),
 });
 export type LinkedReview = z.infer<typeof linkedReviewSchema>;
+
+export const autoReviewsSchema = z.object({
+  /** Every repository in bb on this machine, as in "github.com/acme/api". */
+  repos: z.array(z.object({ repo: z.string(), on: z.boolean(), error: z.string().nullable() })),
+  perDay: z.number(),
+  /** Open requests that were left alone, and why. */
+  skipped: z.array(z.object({ url: z.string(), title: z.string(), repo: z.string(), ref: z.string(), author: z.string(), why: z.string() })),
+});
+export type AutoReviews = z.infer<typeof autoReviewsSchema>;
 
 export const itemSchema = z.object({
   id: z.string(),
@@ -263,6 +274,9 @@ export const rpcContract = defineRpcContract({
   linked_reviews: { input: z.null(), output: z.object({ reviews: z.array(linkedReviewSchema) }) },
   open_link: { input: z.object({ url: z.string().trim().min(1).max(500) }), output: z.object({ id: z.string() }) },
   remove_review: { input: idInput, output: z.null() },
+  auto_reviews: { input: z.null(), output: autoReviewsSchema },
+  set_auto_review: { input: z.object({ repo: z.string().min(1).max(300), on: z.boolean() }), output: z.null() },
+  set_auto_limit: { input: z.object({ perDay: z.number().int().min(1).max(200) }), output: z.null() },
   review_settings: { input: idInput, output: z.object({ reviewer: z.object({ providerId: z.string(), model: z.string() }).nullable(), check: z.string() }) },
   set_reviewer: { input: z.object({ reviewer: z.object({ providerId: z.string(), model: z.string() }).nullable() }), output: z.null() },
   set_check: { input: idInput.extend({ command: z.string().trim().max(500) }), output: z.null() },

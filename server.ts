@@ -10,6 +10,7 @@ import { BRIEFING, openStore } from "./store";
 import { createSchedules } from "./schedules";
 import { createReviews } from "./review";
 import { createSummaries } from "./summaries";
+import { createWatch } from "./watch";
 import { createTasks, CODE_INSTRUCTIONS, environmentFor, HELPER_INSTRUCTIONS, LEAD_INSTRUCTIONS, TASK_INSTRUCTIONS } from "./tasks";
 import { registerChannelTools, same } from "./tools";
 import { message } from "./lib/message";
@@ -342,6 +343,7 @@ export default function plugin(bb: BbPluginApi) {
   const library = createLibrary(bb, store);
   const code = createCode(bb, store, tasks, liveThreads, schedules.settings);
   const reviews = createReviews(bb, store, tasks, code, liveThreads);
+  const watch = createWatch(bb, store, reviews, schedules.settings);
   const summaries = createSummaries(bb, store, nextReply);
   registerChannelTools(bb, { store, save, tasks, schedules, library, remember, noting, status: async (channels) => {
     const live = await liveChats(channels);
@@ -514,6 +516,12 @@ export default function plugin(bb: BbPluginApi) {
     },
 
     async refresh_review({ id }) {
+      // Only an open review asks for this.
+      const saved = store.reviews.get(id);
+      if (saved && (saved.doc?.finishedAt ?? 0) > saved.seenAt) {
+        store.reviews.seen(id);
+        changed();
+      }
       await reviews.refresh(id);
       return null;
     },
@@ -537,10 +545,28 @@ export default function plugin(bb: BbPluginApi) {
 
     linked_reviews: () => ({ reviews: reviews.linked() }),
 
-    open_link: async ({ url }) => ({ id: await reviews.openLink(url) }),
+    async open_link({ url }) {
+      const id = await reviews.openLink(url);
+      watch.picked(id);
+      return { id };
+    },
 
     async remove_review({ id }) {
+      const url = store.reviews.get(id)?.url;
       await reviews.removeLinked(id);
+      if (url) watch.removed(url);
+      return null;
+    },
+
+    auto_reviews: () => watch.view(),
+
+    async set_auto_review({ repo, on }) {
+      await watch.toggle(repo, on);
+      return null;
+    },
+
+    async set_auto_limit({ perDay }) {
+      await watch.setLimit(perDay);
       return null;
     },
 

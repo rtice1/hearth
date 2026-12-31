@@ -4,7 +4,7 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { exec } from "./git";
-import { headRef, isPullLink, loadPr, mergePr, postReview, problemsOf, repoOf } from "./forge";
+import { headRef, isPullLink, loadPr, mergePr, openRequests, postReview, problemsOf, repoOf } from "./forge";
 import type { PullRequest } from "./protocol";
 
 const dir = (): string => realpathSync(mkdtempSync(join(tmpdir(), "hearth-forge-")));
@@ -333,5 +333,40 @@ test("a merge names the commit that was looked at, and a refusal is told", async
     await assert.rejects(mergePr(dir(), pull(GITLAB, true), "merge"), /GitLab refused to merge: SHA does not match/);
   } finally {
     exec.run = real;
+  }
+});
+
+test("open requests of both forges say who wrote them, whether they are drafts or forks, and who is asked", async () => {
+  const realRun = exec.run;
+  const node = (n: number, patch = {}) => ({
+    number: n, url: `https://github.com/acme/api/pull/${n}`, title: "T", isDraft: false, headRefName: "fix", headRefOid: "h", isCrossRepository: false,
+    author: { __typename: "User", login: "bob" }, reviewRequests: { nodes: [] }, ...patch,
+  });
+  const mr = (iid: number, patch = {}) => ({
+    iid, web_url: `https://gitlab.com/acme/team/api/-/merge_requests/${iid}`, title: "T", draft: false, source_branch: "fix", sha: "h",
+    source_project_id: 1, target_project_id: 1, author: { username: "bob", bot: false }, reviewers: [], ...patch,
+  });
+  exec.run = async (cmd, args) => {
+    if (cmd === "gh")
+      return ok({ data: { viewer: { login: "me" }, repository: { pullRequests: { nodes: [
+        node(1, { isDraft: true, author: { __typename: "Bot", login: "renovate" } }),
+        // A deleted author and a team that is asked are both null or without a login.
+        node(2, { isCrossRepository: true, author: null, reviewRequests: { nodes: [{ requestedReviewer: {} }, { requestedReviewer: { login: "me" } }] } }),
+      ] } } } });
+    if (args.at(-1) === "user") return ok({ username: "me" });
+    assert.match(args.at(-1)!, /^projects\/acme%2Fteam%2Fapi\/merge_requests\?state=opened/);
+    return ok([mr(1, { draft: true, author: { username: "x", bot: true } }), mr(2, { source_project_id: 9, reviewers: [{ username: "me" }] }), mr(3, { sha: null })]);
+  };
+  try {
+    const github = await openRequests("/", "github.com/acme/api");
+    const gitlab = await openRequests("/", "gitlab.com/acme/team/api");
+    for (const [{ requests, complete }, mark] of [[github, "#"], [gitlab, "!"]] as const) {
+      assert.equal(complete, true);
+      assert.deepEqual(requests.map(({ ref, draft, bot, fork, asked }) => [ref, draft, bot, fork, asked]), [[`${mark}1`, true, true, false, false], [`${mark}2`, false, false, true, true]]);
+    }
+    exec.run = async () => NONE;
+    await assert.rejects(openRequests("/", "github.com/acme/api"), /could not be read/);
+  } finally {
+    exec.run = realRun;
   }
 });

@@ -153,6 +153,27 @@ export const MIGRATIONS = [
   `ALTER TABLE channels ADD COLUMN close_finished INTEGER NOT NULL DEFAULT 0`,
   // A task's plan, as a JSON list of steps.
   `ALTER TABLE task_links ADD COLUMN steps TEXT NOT NULL DEFAULT '[]'`,
+  // Repositories whose new requests are reviewed by themselves, and every request seen there.
+  `CREATE TABLE watched_repos (repo TEXT PRIMARY KEY, checked_at INTEGER, error TEXT)`,
+  `CREATE TABLE watched_requests (
+    url TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    title TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    author TEXT NOT NULL,
+    head TEXT NOT NULL,
+    head_at INTEGER NOT NULL,
+    asked INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    tried TEXT,
+    rounds INTEGER NOT NULL,
+    note TEXT,
+    made INTEGER NOT NULL,
+    gone_at INTEGER
+  )`,
+  // When the user last looked at a review. Those from before this count as seen.
+  `ALTER TABLE change_reviews ADD COLUMN seen_at INTEGER NOT NULL DEFAULT 0`,
+  `UPDATE change_reviews SET seen_at = updated_at`,
 ];
 
 /** Raise this when a tool's own description or inputs change. Other changes to what a chat is told are noticed by themselves. */
@@ -214,6 +235,30 @@ export type TaskLink = {
   createdAt: number;
   closed: boolean;
 };
+
+export type WatchedRequest = {
+  url: string;
+  repo: string;
+  title: string;
+  ref: string;
+  author: string;
+  /** Its newest commit, and when that was first seen. */
+  head: string;
+  headAt: number;
+  /** 1 when the user is asked to review it. */
+  asked: number;
+  /** "old": open before its repository was switched on. "wanted": the user is asked for it or opened it. "removed": the user removed its review. */
+  state: "new" | "old" | "wanted" | "removed";
+  /** The commit a review was last started for. */
+  tried: string | null;
+  rounds: number;
+  /** Why it is not reviewed. */
+  note: string | null;
+  /** 1 when Hearth opened its review by itself, so it may remove it too. */
+  made: number;
+  goneAt: number | null;
+};
+const REQUEST_COLUMNS = "url, repo, title, ref, author, head, head_at AS headAt, asked, state, tried, rounds, note, made, gone_at AS goneAt";
 
 export type Schedule = {
   id: string;
@@ -320,6 +365,7 @@ export function openStore(storage: BbPluginApi["storage"]) {
     shipping: () => linksWhere("WHERE ship IN (1, 2) AND thread_id IS NOT NULL AND closed_at IS NULL"),
     autofixing: () => linksWhere("WHERE autofix = 1 AND worktree = 1 AND thread_id IS NOT NULL AND closed_at IS NULL"),
     unready: () => linksWhere("WHERE ready = 0"),
+    coding: () => linksWhere("WHERE worktree = 1 AND thread_id IS NOT NULL AND closed_at IS NULL"),
     openFrom: (threadId: string) => linksWhere("WHERE origin_thread_id = ? AND closed_at IS NULL", threadId),
     /** Every open task, and the 20 closed most recently. */
     list: (channelId: string | null, also: string | null = null) =>
@@ -458,10 +504,10 @@ export function openStore(storage: BbPluginApi["storage"]) {
         .run(channelId, id, on ? 1 : 0),
   };
 
-  type Saved = { id: string; url: string | null; repo: string | null; folder: string | null; doc: Review | null; updatedAt: number };
+  type Saved = { id: string; url: string | null; repo: string | null; folder: string | null; doc: Review | null; updatedAt: number; seenAt: number };
   const changeWhere = (rest: string, ...values: string[]) =>
     db
-      .prepare<string[], Omit<Saved, "doc"> & { doc: string | null }>(`SELECT id, url, repo, folder, doc, updated_at AS updatedAt FROM change_reviews ${rest}`)
+      .prepare<string[], Omit<Saved, "doc"> & { doc: string | null }>(`SELECT id, url, repo, folder, doc, updated_at AS updatedAt, seen_at AS seenAt FROM change_reviews ${rest}`)
       .all(...values)
       .map((row): Saved => ({ ...row, doc: row.doc === null ? null : (JSON.parse(row.doc) as Review) }));
   const reviews = {
@@ -479,13 +525,40 @@ export function openStore(storage: BbPluginApi["storage"]) {
         .prepare("INSERT INTO change_reviews (id, doc, created_at, updated_at) VALUES (@id, @doc, @now, @now) ON CONFLICT (id) DO UPDATE SET doc = excluded.doc, updated_at = max(updated_at + 1, excluded.updated_at)")
         .run({ id, doc: JSON.stringify(doc), now: Date.now() }),
     remove: (id: string) => db.prepare("DELETE FROM change_reviews WHERE id = ?").run(id),
+    seen: (id: string) => db.prepare("UPDATE change_reviews SET seen_at = ? WHERE id = ?").run(Date.now(), id),
     dismissed: (repo: string) => JSON.parse(db.prepare<[string], string>("SELECT patterns FROM dismissed_findings WHERE repo = ?").pluck().get(repo) ?? "[]") as DismissedPattern[],
     setDismissed: (repo: string, patterns: DismissedPattern[]) =>
       db.prepare("INSERT INTO dismissed_findings (repo, patterns) VALUES (?, ?) ON CONFLICT DO UPDATE SET patterns = excluded.patterns").run(repo, JSON.stringify(patterns)),
   };
 
+  const requestsWhere = (rest: string, ...values: string[]) =>
+    db.prepare<string[], WatchedRequest>(`SELECT ${REQUEST_COLUMNS} FROM watched_requests ${rest}`).all(...values);
+  const watched = {
+    /** `checkedAt` is null until the first look. */
+    repos: () => db.prepare<[], { repo: string; checkedAt: number | null; error: string | null }>("SELECT repo, checked_at AS checkedAt, error FROM watched_repos ORDER BY repo").all(),
+    add: (repo: string) => db.prepare("INSERT INTO watched_repos (repo) VALUES (?) ON CONFLICT DO NOTHING").run(repo),
+    drop: (repo: string) => db.prepare("DELETE FROM watched_repos WHERE repo = ?").run(repo),
+    /** A failed look does not count as the first one. */
+    checked: (repo: string, error: string | null) =>
+      db.prepare("UPDATE watched_repos SET error = @error, checked_at = CASE WHEN @error IS NULL THEN @now ELSE checked_at END WHERE repo = @repo").run({ repo, error, now: Date.now() }),
+    /** Newest first. */
+    requests: (repo?: string) => (repo ? requestsWhere("WHERE repo = ? ORDER BY head_at DESC, rowid", repo) : requestsWhere("ORDER BY head_at DESC, rowid")),
+    request: (url: string) => requestsWhere("WHERE url = ?", url)[0],
+    save: (r: WatchedRequest) =>
+      db
+        .prepare(
+          `INSERT INTO watched_requests (url, repo, title, ref, author, head, head_at, asked, state, tried, rounds, note, made, gone_at)
+           VALUES (@url, @repo, @title, @ref, @author, @head, @headAt, @asked, @state, @tried, @rounds, @note, @made, @goneAt)
+           ON CONFLICT (url) DO UPDATE SET title = excluded.title, head = excluded.head, head_at = excluded.head_at, asked = excluded.asked,
+           state = excluded.state, tried = excluded.tried, rounds = excluded.rounds, note = excluded.note, made = excluded.made, gone_at = excluded.gone_at`,
+        )
+        .run(r),
+    forget: (url: string) => db.prepare("DELETE FROM watched_requests WHERE url = ?").run(url),
+  };
+
   return {
     links,
+    watched,
     memories,
     connectors,
     reviews,
