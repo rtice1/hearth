@@ -49,9 +49,9 @@ Commit messages are one line that says what the change does, such as "Open links
 | `bb plugin doctor .` | Checks the packaging |
 | `bb plugin build .` | Builds it the way an install does |
 
-CI runs all four. It cannot check how agents behave, so do that by hand in your separate bb:
+CI runs all four. It cannot check how agents behave, so do that in your separate bb:
 
-- **Chats, tasks or notes changed:** start a task from Everything, and follow it to its result in the channel. Try Claude and Pi, because they treat instructions differently.
+- **Chats, tasks or notes changed, or before a bb upgrade:** run `node scripts/live-check.mjs`. It starts or uses the separate bb at `http://127.0.0.1:41886` (`~/.bb-hearth-dev`), installs the Tasks plugin and Hearth from this repository, then runs one task from Everything to its result in a channel, updates the channel's chat, and passes a change to the finished task, with Claude and Pi. It refuses to run against any other bb. Give `claude` or `pi` to run one agent, or `--keep` to leave the bb and its channels in place to look at. It starts the bb version in `BB_VERSION` or `--bb-version` (0.52.1 by default), and stops if a different version than the one you asked for is already running. After a failure it leaves the bb running to look at, and prints how to stop it. Logs are in `~/.bb-hearth-dev/logs/`. You can still do the same by hand: start a task from Everything, follow it to its result in the channel, and try Claude and Pi, because they treat instructions differently.
 - **Everything's instructions changed:** run `test/routing.mjs`. It creates channels and tasks, so never point it at your everyday bb.
 - **A screen changed:** look at it in 390 and 1280 px, light and dark.
 
