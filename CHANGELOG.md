@@ -7,6 +7,7 @@ What changed for people who use Hearth. The format follows [Keep a Changelog](ht
 ### Added
 
 - A task opens beside the chat you were in, or beside the task list, instead of taking the whole page. Its summary is on top, and arrows go to the previous and next task.
+- A task shows its plan: the steps that are done, the one it is on and what comes next. The list shows what a working task is doing, and resting the pointer on a task shows its plan.
 - The sidebar lists channels that work in a project under **Projects**, and open coding tasks under **Sessions**.
 - The task list can be searched, and shows the newest file each task made.
 

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { PERSONAL_PROJECT, type Channel, type Settings, type TaskDetails, type TaskView } from "./contract";
+import { PERSONAL_PROJECT, stepSchema, type Channel, type Settings, type Step, type TaskDetails, type TaskView } from "./contract";
 import type { Store, TaskLink } from "./store";
 import { message } from "./lib/message";
 
@@ -37,7 +37,8 @@ const MAX_HELPERS = 6;
 
 export const TASK_INSTRUCTIONS = `You are working on one task in the user's Hearth workspace. Do all of the work here. Ask the user if you are blocked. When the work meets "Done when", call finish_task with a short summary, the paths of files you made for the user and the choices you made that the user may want to know about, then repeat that summary as your final message. If something is still left for the user to do or decide, such as steps they must run or a choice they must make, set left_for_user so the task waits for their review. Do not send, publish, merge, buy or delete anything without the user's approval.`;
 
-export const LEAD_INSTRUCTIONS = `If the work has parts that can be done at the same time, split it: call create_subtask once per part, two to five in all, then end your turn. Helpers work in this same folder, so give each its own files and tell it exactly what the others expect from it. Their results arrive here. When all are in, join the parts, check the whole and call finish_task. Do small work yourself.`;
+export const LEAD_INSTRUCTIONS = `If the work takes more than one step, call update_plan before you start, with two to six short steps the user would recognize. Call it again with the whole list each time a step is done or the plan changes, so the user can follow along. Skip it for work you finish in one go.
+If the work has parts that can be done at the same time, split it: call create_subtask once per part, two to five in all, then end your turn. Helpers work in this same folder, so give each its own files and tell it exactly what the others expect from it. Their results arrive here. When all are in, join the parts, check the whole and call finish_task. Do small work yourself.`;
 export const HELPER_INSTRUCTIONS = `You help another task with one part of its work, in the same folder as other helpers. Change only the files you were given. Do not commit; the task you help does that. When your part is done, call finish_task. Its result goes to that task, not to the user.`;
 export const CODE_INSTRUCTIONS = `You are in your own copy of the project, a git worktree on its own branch. Commit your work on that branch before you call finish_task. Do not push, or open or merge a pull request, until the user asks for it. The user reads your changes beside this chat, and this task waits for the user's review.`;
 
@@ -237,6 +238,14 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     return rows.some((row) => row.kind === "conversation" && row.role === "user" && row.initiator === "user" && row.createdAt > time);
   }
 
+  function plan(threadId: string, steps: Step[]) {
+    const link = store.links.byThread(threadId);
+    if (!link || link.parentId) throw new Error("Only a task has a plan.");
+    store.links.set(link.id, { steps: JSON.stringify(steps) });
+    changed();
+  }
+  const stepsOf = (link: TaskLink) => z.array(stepSchema).catch([]).parse(JSON.parse(link.steps));
+
   async function finish(threadId: string, summary: string, decisions: string[], files: string[], leftForUser = false) {
     const link = store.links.byThread(threadId);
     if (!link?.taskId) throw new Error("This chat is not working on a task.");
@@ -252,7 +261,9 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     await mutate("updateTask", { taskId: task.id, status, authorName: channel.name });
     store.links.close(link.id, status === "done");
     // Freeing the key lets the same request be made again later.
-    store.links.set(link.id, { summary, decisions: JSON.stringify(decisions), files: JSON.stringify(files), requestKey: `finished:${link.id}` });
+    store.links.set(link.id, { summary, decisions: JSON.stringify(decisions), files: JSON.stringify(files), requestKey: `finished:${link.id}`,
+      // Handing in ends the current step. Steps it never reached stay open, because nobody said they were done.
+      steps: JSON.stringify(stepsOf(link).map((step) => (step.state === "now" ? { ...step, state: "done" } : step))) });
     await tracker("createComment", { taskId: task.id, body: summary, notify: false }, z.unknown()).catch((error) =>
       bb.log.warn(`Result of ${task.key} was saved but not added as a comment: ${message(error)}`),
     );
@@ -290,6 +301,7 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
         error: link.lastError,
         threadId: live.has(link.threadId ?? "") ? link.threadId : null,
         code: link.worktree === 1,
+        steps: stepsOf(link),
         updatedAt: tasks[i] ? Date.parse(tasks[i].updatedAt) : link.createdAt,
       };
     });
@@ -414,5 +426,5 @@ export function createTasks(bb: BbPluginApi, store: Store, liveThreads: LiveThre
     },
   });
 
-  return { create, help, finish, view, details, act, say, moveOrigin, rejoin };
+  return { create, help, plan, finish, view, details, act, say, moveOrigin, rejoin };
 }

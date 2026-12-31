@@ -48,6 +48,14 @@ const channelViewSchema = channelSchema.extend({
 });
 export type ChannelView = z.infer<typeof channelViewSchema>;
 
+/** One step of a task's plan, as its agent reports it. */
+export const stepSchema = z.object({
+  title: z.string().trim().min(1).max(120).describe("What this step gets done, in a few plain words"),
+  state: z.enum(["done", "now", "next"]),
+  note: z.string().trim().max(200).optional().describe("Where it stands, such as 15 of 16 files checked"),
+});
+export type Step = z.infer<typeof stepSchema>;
+
 export const taskViewSchema = z.object({
   id: z.string(),
   key: z.string().nullable(),
@@ -61,6 +69,8 @@ export const taskViewSchema = z.object({
   threadId: z.string().nullable(),
   /** It works in its own copy of a git project, so it has changes to show. */
   code: z.boolean(),
+  /** Its plan. Empty when the agent made none. */
+  steps: z.array(stepSchema),
   updatedAt: z.number(),
 });
 export type TaskView = z.infer<typeof taskViewSchema>;

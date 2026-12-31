@@ -13,7 +13,8 @@ const channel = {
 const everything = { ...channel, id: "everything", kind: "everything", name: "Everything", purpose: "", status: "idle", summary: null };
 const task = {
   id: "k1", key: "TRAVEL-1", title: "Compare trains", channelId: "c1", state: "review",
-  summary: "Done", error: null, threadId: "thr_9", parentId: null as string | null, code: false, updatedAt: 1,
+  summary: "Done", error: null, threadId: "thr_9", parentId: null as string | null, code: false,
+  steps: [{ title: "List trains", state: "done" }, { title: "Compare prices", state: "now", note: "2 of 3 checked" }, { title: "Pick one", state: "next" }], updatedAt: 1,
 };
 const packing = { ...channel, id: "c2", name: "Packing", status: "unread", group: "Trips" };
 const plan = { id: "s1", channelId: "c1", title: "Check fares", instructions: "Look", cron: "30 8 * * 1-5", on: true, nextRunAt: Date.now() + 1000, last: null, itemId: null };
@@ -581,4 +582,14 @@ test("coding tasks are listed as sessions, and channels with a project as projec
     Object.assign(packing, { group: was, projectId: "proj_personal" });
     coding = false;
   }
+});
+
+test("a task shows its plan, and the list says what a working one is doing", async () => {
+  const page = render("task/k2");
+  await page.findByText("1 of 3 steps done");
+  expect(page.getByText("Compare prices", { selector: "li span" }).closest("li")?.getAttribute("aria-current")).toBe("step");
+  expect(page.getByText("1 earlier step")).toBeTruthy();
+  const list = page.getByRole("region", { name: "Task list" });
+  expect(list.textContent).toContain("Compare prices: 2 of 3 checked");
+  page.lifecycle.unmount();
 });
